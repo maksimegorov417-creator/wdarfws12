@@ -1560,17 +1560,7 @@
               </div>
             </div>
 
-            <!-- Mode -->
-            <div class="theme-card anim-card-3">
-              <div class="card-top">
-                <span class="card-label">Стиль генерации</span>
-              </div>
-              <div class="theme-well segmented-track cols-2" id="modeChips" role="radiogroup" aria-label="Стиль генерации">
-                <div class="seg-indicator" id="modeIndicator"></div>
-                <button type="button" class="chip active" onclick="setMode('letters', this)">Складные слова</button>
-                <button type="button" class="chip" onclick="setMode('numbers', this)">Слова + цифры</button>
-              </div>
-            </div>
+        
 
             <!-- Search Action CTA -->
             <div class="anim-card-4">
@@ -1630,7 +1620,7 @@
                 </div>
                 <p class="empty-title">Готово к поиску</p>
                 <p class="empty-desc">
-                  Выберите длину, стиль и при желании добавьте ключевое слово — свободные юзернеймы появятся здесь
+                  Выберите длину, и при желании добавьте ключевое слово — свободные юзернеймы появятся здесь
                 </p>
               </div>
             </div>
@@ -2735,11 +2725,11 @@
         updatePreviewHandle();
         window.requestAnimationFrame(() => {
           moveIndicator('lenChips', 'lenIndicator');
-          moveIndicator('modeChips', 'modeIndicator');
+         // moveIndicator('modeChips', 'modeIndicator');
         });
         window.addEventListener('resize', () => {
           moveIndicator('lenChips', 'lenIndicator');
-          moveIndicator('modeChips', 'modeIndicator');
+         // moveIndicator('modeChips', 'modeIndicator');
           moveIndicator('sheetTabs', 'sheetTabIndicator');
         });
       });
