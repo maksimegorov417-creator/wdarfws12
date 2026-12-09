@@ -23,7 +23,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 50
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 THEMES = [
     "Web3, TON blockchain, DeFi, crypto trading, wallets, NFT, DAO",
