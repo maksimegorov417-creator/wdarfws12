@@ -22,16 +22,16 @@ SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 DB_PATH = "usernames_pool.db"
-POOL_LIMIT = 50
+POOL_LIMIT = 3000
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 THEMES = [
-    "Web3, TON blockchain, DeFi, crypto trading, wallets, NFT, DAO",
-    "Modern IT startups, SaaS, AI agents, cloud tools, dev utilities",
-    "Gaming clans, esports tags, cyberpunk, sci-fi, futuristic brands",
-    "Fintech, fast payments, digital banking, investment apps, exchanges",
-    "Short catchy Latin/Japanese aesthetic pseudonyms, minimalist lifestyle brands",
-    "Tech media, insider channels, analytics, news hubs, alpha communities",
+    "Rare pronounceable 5-7 letter brandable neologisms (invented smooth words like Figma, Vercel, Monzo, Solis, Vexel, Kinet)",
+    "Fresh Web3, TON, DeFi, crypto startup brand names (clean two-syllable invented words, NO generic 'tonpay')",
+    "Minimalist aesthetic pseudonyms, Japanese/Latin phonetic style words, sleek studio names",
+    "Esports tags, cyber aesthetic, clean short gaming nicknames, futuristic invented words",
+    "Modern SaaS, AI tools, cloud apps, sharp memorable tech names",
+    "Alpha communities, insider media, digital labs, creative agency brand names",
 ]
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -48,11 +48,24 @@ class SearchParams(BaseModel):
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "CREATE TABLE IF NOT EXISTS available_pool (username TEXT PRIMARY KEY, theme TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+            """
+            CREATE TABLE IF NOT EXISTS available_pool (
+                username TEXT PRIMARY KEY,
+                length INTEGER,
+                has_digits INTEGER,
+                theme TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
         )
         await db.execute(
             "CREATE TABLE IF NOT EXISTS checked_history (username TEXT PRIMARY KEY, is_free INTEGER, checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
         )
+        try:
+            await db.execute("ALTER TABLE available_pool ADD COLUMN length INTEGER DEFAULT 6")
+            await db.execute("ALTER TABLE available_pool ADD COLUMN has_digits INTEGER DEFAULT 0")
+        except Exception:
+            pass
         await db.commit()
 
 async def get_pool_size() -> int:
@@ -73,6 +86,7 @@ async def is_already_checked(username: str) -> bool:
             return (await cursor.fetchone()) is not None
 
 async def save_checked_result(username: str, is_free: bool, theme: str = ""):
+    has_digits = 1 if any(c.isdigit() for c in username) else 0
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "INSERT OR IGNORE INTO checked_history (username, is_free) VALUES (?, ?)",
@@ -80,40 +94,65 @@ async def save_checked_result(username: str, is_free: bool, theme: str = ""):
         )
         if is_free:
             await db.execute(
-                "INSERT OR IGNORE INTO available_pool (username, theme) VALUES (?, ?)",
-                (username, theme),
+                "INSERT OR IGNORE INTO available_pool (username, length, has_digits, theme) VALUES (?, ?, ?, ?)",
+                (username, len(username), has_digits, theme),
             )
         await db.commit()
 
 def is_valid_tg_format(username: str) -> bool:
-    return bool(re.match(r"^[a-z][a-z0-9_]{4,30}[a-z0-9]$", username))
+    return bool(re.match(r"^[a-z][a-z0-9]{4,31}$", username))
 
-async def generate_batch_with_gemini(theme: str, keyword: str = "", length: int = 0) -> list[str]:
+async def generate_batch_with_gemini(
+    theme: str, keyword: str = "", length: int = 6, mode: str = "letters"
+) -> list[str]:
     global collector_status
     if not gemini_client:
         collector_status = "Ошибка: не задан GEMINI_API_KEY"
         return []
-    kw_part = (
-        f"Include or blend the root '{keyword}' in half of the usernames."
-        if keyword
-        else "Use popular brand roots and affixes like ton, dex, ai, pay, hub, lab, pro, get, try, box, dao, zen, bit, neo, vox."
-    )
-    len_part = f"Strictly {length} characters long." if 5 <= length <= 12 else "Between 6 and 8 characters long."
-    prompt = f"""Generate 45 unique, highly brandable, readable Telegram usernames.
-Theme: {theme}. Length: {len_part} {kw_part}
-Rules: Only lowercase letters (a-z) and optional digits (0-9). Must start with a letter. Create clever neologisms and pronounceable brand names (no random keyboard mash). Return ONLY a JSON array of strings."""
+
+    if keyword:
+        kw_part = f"Every username MUST contain the exact substring '{keyword}' (at the start, middle, or end) blended smoothly with other letters."
+    else:
+        kw_part = "Invent fresh, original, pronounceable brand neologisms using uncommon consonant-vowel combinations (like 'zyphra', 'vexora', 'klypto', 'quorix', 'velqor', 'zenithx', 'myracle'). Avoid common taken dictionary words."
+
+    target_len = length if 5 <= length <= 12 else 6
+    len_part = f"STRICTLY {target_len} characters long (exact letter count = {target_len})."
+
+    if mode == "numbers":
+        mode_part = "Include 1 single digit (0-9) cleanly integrated, starting with a letter."
+    else:
+        mode_part = "STRICTLY lowercase English letters ONLY (a-z). ZERO digits (0-9) and ZERO underscores."
+
+    prompt = f"""Generate 50 unique, sleek, memorable Telegram usernames.
+Theme: {theme}.
+Length: {len_part}
+Style: {mode_part}
+Requirement: {kw_part}
+Rules: Must start with a letter a-z. Smooth pronunciation, high aesthetic value. Return ONLY a valid JSON array of strings."""
+
     try:
         response = await gemini_client.aio.models.generate_content(
             model=GEMINI_MODEL,
             contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=1.0),
+            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=1.08),
         )
         raw_list = json.loads(response.text)
-        cleaned = [
-            item.lower().strip().lstrip("@")
-            for item in raw_list
-            if isinstance(item, str) and is_valid_tg_format(item.lower().strip().lstrip("@"))
-        ]
+        cleaned = []
+        for item in raw_list:
+            if not isinstance(item, str):
+                continue
+            u = item.lower().strip().lstrip("@")
+            if not is_valid_tg_format(u):
+                continue
+            if keyword and keyword not in u:
+                continue
+            if len(u) != target_len:
+                continue
+            if mode == "letters" and any(c.isdigit() for c in u):
+                continue
+            if mode == "numbers" and not any(c.isdigit() for c in u):
+                continue
+            cleaned.append(u)
         return list(dict.fromkeys(cleaned))
     except Exception as e:
         collector_status = f"Ошибка Gemini: {e}"
@@ -121,7 +160,7 @@ Rules: Only lowercase letters (a-z) and optional digits (0-9). Must start with a
 async def rate_usernames_with_gemini(usernames: list[str]) -> list[dict]:
     if not gemini_client or not usernames:
         return [{"username": u, "score": 8} for u in usernames]
-    prompt = f"""Rate these available Telegram usernames from 1 to 10 by brandability and resale value: {json.dumps(usernames)}. Return ONLY a JSON array of objects {{"username": str, "score": int}} sorted descending."""
+    prompt = f"""Rate these available Telegram usernames from 1 to 10 by brandability and clean look: {json.dumps(usernames)}. Return ONLY a JSON array of objects {{"username": str, "score": int}} sorted descending."""
     try:
         response = await gemini_client.aio.models.generate_content(
             model=GEMINI_MODEL,
@@ -151,7 +190,7 @@ async def check_username_mtproto(username: str) -> bool:
 
 async def background_collector():
     global tg_client, collector_status
-    await asyncio.sleep(3)
+    await asyncio.sleep(2)
     if not SESSION_STRING:
         collector_status = "Ошибка: не задан SESSION_STRING"
         return
@@ -170,28 +209,37 @@ async def background_collector():
         )
         await tg_client.connect()
         if not await tg_client.is_user_authorized():
-            collector_status = "Ошибка: SESSION_STRING не авторизован (сброшен Telegram)"
+            collector_status = "Ошибка: SESSION_STRING не авторизован"
             return
     except Exception as e:
-        collector_status = f"Ошибка подключения Telethon: {e}"
+        collector_status = f"Ошибка Telethon: {e}"
         return
 
-    collector_status = "Работает! Идёт сбор ников..."
+    collector_status = "Работает 24/7! Собираем короткие чистые ники..."
+    # Упор на короткие 5-7 букв + немного 8-9, строго БЕЗ цифр
+    bg_lengths = [5, 6, 6, 7, 7, 8, 5, 6, 9]
+    cycle = 0
+
     while True:
         try:
             if await get_pool_size() >= POOL_LIMIT:
-                collector_status = "Пауза: копилка полна (50/50)"
-                await asyncio.sleep(10)
+                collector_status = f"Копилка полна ({POOL_LIMIT}/{POOL_LIMIT})"
+                await asyncio.sleep(15)
                 continue
 
             theme_idx = (await get_checked_count() // 100) % len(THEMES)
             current_theme = THEMES[theme_idx]
-            candidates = await generate_batch_with_gemini(theme=current_theme)
+            target_len = bg_lengths[cycle % len(bg_lengths)]
+            cycle += 1
+
+            candidates = await generate_batch_with_gemini(
+                theme=current_theme, length=target_len, mode="letters"
+            )
             if not candidates:
-                await asyncio.sleep(5)
+                await asyncio.sleep(3)
                 continue
 
-            collector_status = f"Работает! Тема: {current_theme[:25]}..."
+            collector_status = f"Собираем ({target_len} букв без цифр)..."
             for username in candidates:
                 if await get_pool_size() >= POOL_LIMIT:
                     break
@@ -200,7 +248,7 @@ async def background_collector():
 
                 is_free = await check_username_mtproto(username)
                 await save_checked_result(username, is_free, current_theme)
-                await asyncio.sleep(random.uniform(1.5, 3.0))
+                await asyncio.sleep(random.uniform(0.9, 1.5))
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -239,40 +287,40 @@ async def health():
 async def search_usernames(params: SearchParams):
     clean_kw = params.keyword.lower().strip().lstrip("@")
     limit = max(1, min(params.count, 20))
+    want_digits = 1 if params.mode == "numbers" else 0
     picked: list[str] = []
+
+    if len(clean_kw) > params.length:
+        return {"error": "Ключевое слово длиннее выбранной длины!", "usernames": []}
 
     async with aiosqlite.connect(DB_PATH) as db:
         if clean_kw:
-            async with db.execute(
-                "SELECT username FROM available_pool WHERE username LIKE ? LIMIT ?",
-                (f"%{clean_kw}%", limit),
-            ) as cursor:
-                picked.extend([r[0] for r in await cursor.fetchall()])
+            query = "SELECT username FROM available_pool WHERE username LIKE ? AND length = ? AND has_digits = ? LIMIT ?"
+            q_params = (f"%{clean_kw}%", params.length, want_digits, limit)
+        else:
+            query = "SELECT username FROM available_pool WHERE length = ? AND has_digits = ? LIMIT ?"
+            q_params = (params.length, want_digits, limit)
 
-        if len(picked) < limit:
-            needed = limit - len(picked)
-            placeholders = ",".join("?" for _ in picked)
-            query = (
-                f"SELECT username FROM available_pool WHERE username NOT IN ({placeholders}) LIMIT ?"
-                if picked
-                else "SELECT username FROM available_pool LIMIT ?"
-            )
-            query_params = (*picked, needed) if picked else (needed,)
-            async with db.execute(query, query_params) as cursor:
-                picked.extend([r[0] for r in await cursor.fetchall()])
+        async with db.execute(query, q_params) as cursor:
+            picked.extend([r[0] for r in await cursor.fetchall()])
 
         if picked:
             placeholders = ",".join("?" for _ in picked)
             await db.execute(f"DELETE FROM available_pool WHERE username IN ({placeholders})", tuple(picked))
             await db.commit()
 
-    if not picked and tg_client and tg_client.is_connected():
-        emergency = await generate_batch_with_gemini(random.choice(THEMES), clean_kw, params.length)
-        for u in emergency[:12]:
-            if await is_already_checked(u):
+    if len(picked) < limit and tg_client and tg_client.is_connected():
+        live_batch = await generate_batch_with_gemini(
+            theme=random.choice(THEMES),
+            keyword=clean_kw,
+            length=params.length,
+            mode=params.mode,
+        )
+        for u in live_batch[:25]:
+            if u in picked or await is_already_checked(u):
                 continue
             free = await check_username_mtproto(u)
-            await save_checked_result(u, free, "emergency")
+            await save_checked_result(u, free, "live_search")
             if free:
                 picked.append(u)
                 async with aiosqlite.connect(DB_PATH) as db:
@@ -280,7 +328,7 @@ async def search_usernames(params: SearchParams):
                     await db.commit()
             if len(picked) >= limit:
                 break
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.8)
 
     rated_list = await rate_usernames_with_gemini(picked)
     return {
