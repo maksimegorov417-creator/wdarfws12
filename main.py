@@ -18,8 +18,8 @@ from telethon.tl.functions.account import CheckUsernameRequest
 
 API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
-SESSION_STRING = os.environ.get("SESSION_STRING", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 50
@@ -37,14 +37,13 @@ THEMES = [
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 tg_client: TelegramClient | None = None
 bg_task: asyncio.Task | None = None
-
+collector_status: str = "Инициализация..."
 
 class SearchParams(BaseModel):
     keyword: str = ""
     length: int = 6
     mode: str = "letters"
     count: int = 8
-
 
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
@@ -56,13 +55,11 @@ async def init_db():
         )
         await db.commit()
 
-
 async def get_pool_size() -> int:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT COUNT(*) FROM available_pool") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
-
 
 async def get_checked_count() -> int:
     async with aiosqlite.connect(DB_PATH) as db:
@@ -70,12 +67,10 @@ async def get_checked_count() -> int:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
-
 async def is_already_checked(username: str) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT 1 FROM checked_history WHERE username = ?", (username,)) as cursor:
             return (await cursor.fetchone()) is not None
-
 
 async def save_checked_result(username: str, is_free: bool, theme: str = ""):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -90,13 +85,13 @@ async def save_checked_result(username: str, is_free: bool, theme: str = ""):
             )
         await db.commit()
 
-
 def is_valid_tg_format(username: str) -> bool:
     return bool(re.match(r"^[a-z][a-z0-9_]{4,30}[a-z0-9]$", username))
 
-
 async def generate_batch_with_gemini(theme: str, keyword: str = "", length: int = 0) -> list[str]:
+    global collector_status
     if not gemini_client:
+        collector_status = "Ошибка: не задан GEMINI_API_KEY"
         return []
     kw_part = (
         f"Include or blend the root '{keyword}' in half of the usernames."
@@ -121,7 +116,7 @@ Rules: Only lowercase letters (a-z) and optional digits (0-9). Must start with a
         ]
         return list(dict.fromkeys(cleaned))
     except Exception as e:
-        print(f"[Gemini Gen Error]: {e}")
+        collector_status = f"Ошибка Gemini: {e}"
         return []
 async def rate_usernames_with_gemini(usernames: list[str]) -> list[dict]:
     if not gemini_client or not usernames:
@@ -136,50 +131,56 @@ async def rate_usernames_with_gemini(usernames: list[str]) -> list[dict]:
         rated = json.loads(response.text)
         if isinstance(rated, list) and rated:
             return rated
-    except Exception as e:
-        print(f"[Gemini Rate Error]: {e}")
+    except Exception:
+        pass
     return [{"username": u, "score": 8} for u in usernames]
 
-
 async def check_username_mtproto(username: str) -> bool:
-    global tg_client
+    global tg_client, collector_status
     if not tg_client or not tg_client.is_connected():
         return False
     try:
         return bool(await tg_client(CheckUsernameRequest(username=username)))
     except FloodWaitError as e:
         wait_time = e.seconds + 5
-        print(f"[FloodWait]: Спим {wait_time} сек...")
+        collector_status = f"FloodWait: пауза {wait_time} сек..."
         await asyncio.sleep(wait_time)
         return False
     except Exception:
         return False
 
-
 async def background_collector():
-    global tg_client
+    global tg_client, collector_status
     await asyncio.sleep(3)
     if not SESSION_STRING:
-        print("[Collector]: Не задан SESSION_STRING!")
+        collector_status = "Ошибка: не задан SESSION_STRING"
+        return
+    if not gemini_client:
+        collector_status = "Ошибка: не задан GEMINI_API_KEY"
         return
 
-    tg_client = TelegramClient(
-        StringSession(SESSION_STRING),
-        API_ID,
-        API_HASH,
-        device_model="Desktop",
-        system_version="Windows 10",
-        app_version="4.16.8",
-    )
-    await tg_client.connect()
-    if not await tg_client.is_user_authorized():
-        print("[Collector]: Ошибка авторизации SESSION_STRING!")
+    try:
+        tg_client = TelegramClient(
+            StringSession(SESSION_STRING),
+            API_ID,
+            API_HASH,
+            device_model="PC 64bit",
+            system_version="Windows 10",
+            app_version="4.16.8",
+        )
+        await tg_client.connect()
+        if not await tg_client.is_user_authorized():
+            collector_status = "Ошибка: SESSION_STRING не авторизован (сброшен Telegram)"
+            return
+    except Exception as e:
+        collector_status = f"Ошибка подключения Telethon: {e}"
         return
 
-    print("[Collector]: Авторизация в Telegram успешна. Наполняем копилку...")
+    collector_status = "Работает! Идёт сбор ников..."
     while True:
         try:
             if await get_pool_size() >= POOL_LIMIT:
+                collector_status = "Пауза: копилка полна (50/50)"
                 await asyncio.sleep(10)
                 continue
 
@@ -190,6 +191,7 @@ async def background_collector():
                 await asyncio.sleep(5)
                 continue
 
+            collector_status = f"Работает! Тема: {current_theme[:25]}..."
             for username in candidates:
                 if await get_pool_size() >= POOL_LIMIT:
                     break
@@ -198,16 +200,12 @@ async def background_collector():
 
                 is_free = await check_username_mtproto(username)
                 await save_checked_result(username, is_free, current_theme)
-                if is_free:
-                    print(f"[Collector]: +1 в копилку -> @{username}")
-
                 await asyncio.sleep(random.uniform(1.5, 3.0))
         except asyncio.CancelledError:
             break
         except Exception as e:
-            print(f"[Collector Error]: {e}")
+            collector_status = f"Ошибка цикла: {e}"
             await asyncio.sleep(5)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -220,9 +218,7 @@ async def lifespan(app: FastAPI):
     if tg_client:
         await tg_client.disconnect()
 
-
 app = FastAPI(lifespan=lifespan)
-
 
 @app.get("/")
 async def index():
@@ -230,11 +226,14 @@ async def index():
         return FileResponse("index.html")
     return {"status": "ok", "pool_size": await get_pool_size()}
 
-
 @app.get("/health")
 async def health():
-    return {"status": "ok", "pool_size": await get_pool_size(), "total_checked": await get_checked_count()}
-
+    return {
+        "status": "ok",
+        "collector": collector_status,
+        "pool_size": await get_pool_size(),
+        "total_checked": await get_checked_count(),
+    }
 
 @app.post("/api/search")
 async def search_usernames(params: SearchParams):
