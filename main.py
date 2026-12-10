@@ -38,6 +38,8 @@ mtproto_cooldown_until: float = 0.0
 mtproto_checks_batch: int = 0
 web_passed_count: int = 0
 last_tg_res: str = "ожидание"
+last_http_debug: str = "нет запросов"
+last_gemini_sample: list[str] = []
 
 class SearchParams(BaseModel):
     keyword: str = ""
@@ -167,7 +169,7 @@ async def save_checked_result(username: str, is_free: bool, status_label: str, c
             )
         await db.commit()
 async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> list[str]:
-    global collector_status
+    global collector_status, last_gemini_sample
     if not GEMINI_CLIENTS:
         collector_status = "Ошибка: не задан GEMINI_API_KEY"
         return []
@@ -227,7 +229,10 @@ Strict Market Rules:
                 u = item.lower().strip().lstrip("@")
                 if passes_local_quality_filter(u, keyword=keyword, target_len=target_len):
                     cleaned.append(u)
-            return list(dict.fromkeys(cleaned))
+            unique_cleaned = list(dict.fromkeys(cleaned))
+            if unique_cleaned:
+                last_gemini_sample = unique_cleaned[:6]
+            return unique_cleaned
         except Exception as e:
             err_str = str(e)
             if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "Quota" in err_str:
@@ -238,33 +243,39 @@ Strict Market Rules:
 
     return []
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
-    """Этап 1: Точная отсечка занятых аккаунтов (t.me) и лотов (fragment.com)."""
+    global last_http_debug
     try:
         s = chr(47)
         tg_url = "https:" + s + s + "t.me" + s + username
         tg_resp = await http_client.get(tg_url, timeout=4.5)
         html_tg = tg_resp.text
 
-        if 'class="tgme_page_photo_image"' in html_tg or 'class="tgme_page_description"' in html_tg:
+        has_photo = 'class="tgme_page_photo_image"' in html_tg
+        has_desc = 'class="tgme_page_description"' in html_tg
+        extra_match = re.search(r'class="tgme_page_extra"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
+        extra_text = extra_match.group(1).strip().lower() if extra_match else ""
+
+        last_http_debug = f"@{username}|st:{tg_resp.status_code}|len:{len(html_tg)}|ph:{has_photo}|ds:{has_desc}|ex:{extra_text[:30]}"
+
+        if has_photo or has_desc:
             return False
 
-        extra_match = re.search(r'class="tgme_page_extra"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
-        if extra_match:
-            extra_text = extra_match.group(1).strip().lower()
-            if any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
-                return False
+        if extra_text and any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
+            return False
 
         try:
             frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
             frag_resp = await http_client.get(frag_url, timeout=4.0)
             if frag_resp.status_code == 200:
                 if any(marker in frag_resp.text for marker in ("On auction", "Place a bid", "For sale", "Sold")):
+                    last_http_debug += "|frag:taken"
                     return False
         except Exception:
             pass
 
         return True
-    except Exception:
+    except Exception as e:
+        last_http_debug = f"@{username}|err:{type(e).__name__}"
         return False
 
 async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
@@ -400,6 +411,7 @@ async def index():
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
+    rem_cd = max(0, int(mtproto_cooldown_until - time.time()))
     return {
         "status": "ok",
         "collector": collector_status,
@@ -407,7 +419,10 @@ async def health():
         "pool_size": await get_pool_size(),
         "total_checked": await get_checked_count(),
         "web_passed": web_passed_count,
+        "mtproto_wait_sec": rem_cd,
         "last_tg_res": last_tg_res,
+        "last_http_debug": last_http_debug,
+        "last_gemini_sample": last_gemini_sample,
     }
 
 @app.post("/api/search")
