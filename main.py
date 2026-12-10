@@ -15,9 +15,10 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 from telethon import TelegramClient
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, UsernameInvalidError, UsernameNotOccupiedError
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import CheckUsernameRequest
+from telethon.tl.functions.contacts import ResolveUsernameRequest
 
 API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
@@ -31,7 +32,9 @@ GEMINI_CLIENTS = [genai.Client(api_key=k) for k in GEMINI_KEYS]
 current_key_idx = 0
 
 DB_PATH = "usernames_pool.db"
-POOL_LIMIT = 15000
+POOL_TARGET = 80
+POOL_MAX_LIMIT = 15000
+BG_DAILY_LIMIT_PER_SESSION = 120
 GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite"]
 
 
@@ -42,6 +45,14 @@ class SessionWorker:
     client: TelegramClient | None = None
     cooldown_until: float = 0.0
     batch_checks: int = 0
+    daily_bg_checks: int = 0
+    day_bucket: int = 0
+
+    def sync_day(self) -> None:
+        today = int(time.time() // 86400)
+        if self.day_bucket != today:
+            self.day_bucket = today
+            self.daily_bg_checks = 0
 
 
 workers: list[SessionWorker] = [
@@ -82,17 +93,34 @@ def rotate_gemini_key() -> str:
     return "Лимит ключа Gemini (резервный генератор активен)"
 
 
-def get_best_worker() -> tuple[SessionWorker | None, int]:
+def get_best_worker(for_background: bool = False) -> tuple[SessionWorker | None, int, str]:
     now = time.time()
-    ready = [w for w in workers if w.client and w.client.is_connected() and now >= w.cooldown_until]
-    if ready:
-        ready.sort(key=lambda w: (w.batch_checks, w.cooldown_until))
-        return ready[0], 0
+    connected = [w for w in workers if w.client and w.client.is_connected()]
+    if not connected:
+        return None, 0, "no_client"
 
-    future_times = [w.cooldown_until for w in workers if w.client and w.cooldown_until > now]
+    ready: list[SessionWorker] = []
+    for w in connected:
+        w.sync_day()
+        if now < w.cooldown_until:
+            continue
+        if for_background and w.daily_bg_checks >= BG_DAILY_LIMIT_PER_SESSION:
+            continue
+        ready.append(w)
+
+    if ready:
+        ready.sort(key=lambda w: (w.batch_checks, w.daily_bg_checks, w.cooldown_until))
+        return ready[0], 0, "ok"
+
+    future_times = [w.cooldown_until for w in connected if w.cooldown_until > now]
     if future_times:
-        return None, max(1, int(min(future_times) - now))
-    return None, 0
+        return None, max(1, int(min(future_times) - now)), "cooldown"
+
+    if for_background and all(w.daily_bg_checks >= BG_DAILY_LIMIT_PER_SESSION for w in connected):
+        sec_to_reset = max(60, int(86400 - (now % 86400)))
+        return None, sec_to_reset, "daily_budget"
+
+    return None, 0, "no_client"
 
 
 async def init_tg_workers() -> None:
@@ -449,26 +477,45 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tu
         return False, "web_err"
 
 
-async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
+async def check_stage2_mtproto(username: str, for_background: bool = False) -> tuple[bool, str]:
     global collector_status, last_tg_res
 
     while True:
-        worker, wait_sec = get_best_worker()
+        worker, wait_sec, reason = get_best_worker(for_background=for_background)
         if not worker or not worker.client:
-            last_tg_res = f"cooldown:{wait_sec}s" if wait_sec else "no_client"
-            return False, "cooldown" if wait_sec else "no_client"
+            last_tg_res = f"{reason}:{wait_sec}s" if wait_sec else reason
+            return False, reason
 
         try:
-            await asyncio.sleep(random.uniform(5.5, 9.0))
+            delay = random.uniform(9.0, 14.0) if for_background else random.uniform(3.5, 5.5)
+            await asyncio.sleep(delay)
+
+            # 1. Проверяем, не занят ли юзернейм реальным человеком, каналом или ботом
+            try:
+                resolved = await worker.client(ResolveUsernameRequest(username=username))
+                if resolved and (getattr(resolved, "users", None) or getattr(resolved, "chats", None)):
+                    worker.batch_checks += 1
+                    if for_background:
+                        worker.daily_bg_checks += 1
+                    last_tg_res = f"w{worker.index}:{username}:taken_peer"
+                    return False, "taken_peer"
+            except UsernameNotOccupiedError:
+                pass
+            except UsernameInvalidError:
+                return False, "invalid_tg"
+
+            # 2. Проверяем через CheckUsernameRequest (отсекает Fragment и резерв Telegram)
             res = await worker.client(CheckUsernameRequest(username=username))
             is_free = res is True
             worker.batch_checks += 1
+            if for_background:
+                worker.daily_bg_checks += 1
             last_tg_res = f"w{worker.index}:{username}:{'free' if is_free else 'unavailable'}"
 
-            if worker.batch_checks >= 16:
+            if worker.batch_checks >= 15:
                 worker.batch_checks = 0
-                worker.cooldown_until = time.time() + 240
-                collector_status = f"Сессия #{worker.index} на отдыхе 4 мин..."
+                worker.cooldown_until = time.time() + 300
+                collector_status = f"Сессия #{worker.index} на плановом отдыхе 5 мин..."
 
             return is_free, "free" if is_free else "unavailable_tg"
         except FloodWaitError as e:
@@ -497,26 +544,28 @@ async def background_collector():
         collector_status = "Ошибка: ни одна сессия Telethon не авторизована"
         return
 
-    priority_lengths = [6, 7, 6, 8, 5, 6, 7, 6, 8, 7]
+    priority_lengths = [6, 7, 6, 7, 8, 6, 7, 8]
     cycle = 0
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as http_client:
         while True:
             try:
-                if await get_pool_size() >= POOL_LIMIT:
-                    collector_status = f"Копилка полна ({POOL_LIMIT}/{POOL_LIMIT})"
-                    await asyncio.sleep(20)
+                current_pool = await get_pool_size()
+                if current_pool >= POOL_TARGET or current_pool >= POOL_MAX_LIMIT:
+                    collector_status = f"Пул готов ({current_pool}/{POOL_TARGET}) — бережём сессии, ждём расхода"
+                    await asyncio.sleep(15)
                     continue
 
-                worker, wait_sec = get_best_worker()
+                worker, wait_sec, reason = get_best_worker(for_background=True)
                 if worker is None:
-                    collector_status = (
-                        f"Ожидание паузы MTProto: {wait_sec} сек..."
-                        if wait_sec > 0
-                        else "Нет активных сессий MTProto"
-                    )
-                    await asyncio.sleep(min(max(wait_sec, 5), 15))
+                    if reason == "daily_budget":
+                        collector_status = "Суточный лимит фоновых проверок исчерпан — ждём сброса суток"
+                    elif wait_sec > 0:
+                        collector_status = f"Ожидание паузы MTProto: {wait_sec} сек..."
+                    else:
+                        collector_status = "Нет активных сессий MTProto"
+                    await asyncio.sleep(min(max(wait_sec, 10), 30))
                     continue
 
                 target_len = priority_lengths[cycle % len(priority_lengths)]
@@ -528,7 +577,10 @@ async def background_collector():
                     continue
 
                 key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Локально"
-                collector_status = f"Работает ({key_info}, сессия #{worker.index}) | Ищем {target_len} знаков..."
+                collector_status = (
+                    f"Работает ({key_info}, сессия #{worker.index}) | "
+                    f"Ищем {target_len} зн. | Пул {current_pool}/{POOL_TARGET}"
+                )
 
                 fresh_cands = await filter_unknown_usernames(candidates)
                 if not fresh_cands:
@@ -537,15 +589,15 @@ async def background_collector():
 
                 web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_cands))
                 for username, (passed_web, web_reason) in zip(fresh_cands, web_results):
-                    if await get_pool_size() >= POOL_LIMIT:
+                    if await get_pool_size() >= POOL_TARGET:
                         break
                     if not passed_web:
                         await save_checked_result(username, False, web_reason)
                         continue
 
                     web_passed_count += 1
-                    is_free, status_label = await check_stage2_mtproto(username)
-                    if status_label in ("cooldown", "no_client"):
+                    is_free, status_label = await check_stage2_mtproto(username, for_background=True)
+                    if status_label in ("cooldown", "no_client", "daily_budget"):
                         break
 
                     await save_checked_result(username, is_free, status_label, f"{target_len}_char")
@@ -579,7 +631,7 @@ async def index():
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
-    _, wait_sec = get_best_worker()
+    _, wait_sec, _ = get_best_worker(for_background=False)
     return {
         "status": "ok",
         "collector": collector_status,
@@ -589,6 +641,7 @@ async def health():
             1 for w in workers if w.client and w.client.is_connected() and time.time() >= w.cooldown_until
         ),
         "pool_size": await get_pool_size(),
+        "pool_target": POOL_TARGET,
         "total_checked": await get_checked_count(),
         "web_passed": web_passed_count,
         "mtproto_wait_sec": wait_sec,
@@ -634,7 +687,7 @@ async def search_usernames(params: SearchParams):
         }
 
     if len(picked) < limit:
-        worker, wait_sec = get_best_worker()
+        worker, wait_sec, _ = get_best_worker(for_background=False)
         if worker is None:
             if wait_sec > 0:
                 msg = f"Все сессии MTProto на паузе или во FloodWait — подождите {wait_sec} сек."
@@ -657,7 +710,7 @@ async def search_usernames(params: SearchParams):
                 "error": f"Сломалась генерация вариантов: {type(e).__name__}: {e}",
             }
 
-        raw_cands = [u for u in live_batch[:40] if u not in picked]
+        raw_cands = [u for u in live_batch[:45] if u not in picked]
         fresh_candidates = await filter_unknown_usernames(raw_cands)
 
         if fresh_candidates:
@@ -677,7 +730,7 @@ async def search_usernames(params: SearchParams):
                     for u in web_free_list:
                         if len(picked) >= limit or mtproto_checked >= 8:
                             break
-                        cur_worker, cur_wait = get_best_worker()
+                        cur_worker, cur_wait, _ = get_best_worker(for_background=False)
                         if cur_worker is None:
                             if not picked:
                                 wait_msg = (
@@ -692,8 +745,8 @@ async def search_usernames(params: SearchParams):
                                 }
                             break
                         mtproto_checked += 1
-                        is_free, status_label = await check_stage2_mtproto(u)
-                        if status_label not in ("cooldown", "no_client"):
+                        is_free, status_label = await check_stage2_mtproto(u, for_background=False)
+                        if status_label not in ("cooldown", "no_client", "daily_budget"):
                             await save_checked_result(u, is_free, status_label, f"{target_len}_char")
                         if is_free:
                             picked.append(u)
