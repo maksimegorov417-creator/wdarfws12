@@ -238,12 +238,21 @@ Strict Market Rules:
 
     return []
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
+    """Этап 1: Точная отсечка занятых аккаунтов (t.me) и лотов (fragment.com)."""
     try:
         s = chr(47)
         tg_url = "https:" + s + s + "t.me" + s + username
         tg_resp = await http_client.get(tg_url, timeout=4.5)
-        if 'class="tgme_page_extra"' in tg_resp.text:
+        html_tg = tg_resp.text
+
+        if 'class="tgme_page_photo_image"' in html_tg or 'class="tgme_page_description"' in html_tg:
             return False
+
+        extra_match = re.search(r'class="tgme_page_extra"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
+        if extra_match:
+            extra_text = extra_match.group(1).strip().lower()
+            if any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
+                return False
 
         try:
             frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
