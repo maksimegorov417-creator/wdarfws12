@@ -286,16 +286,6 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         if extra_text and any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
             return False
 
-        try:
-            frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
-            frag_resp = await http_client.get(frag_url, timeout=4.0)
-            if frag_resp.status_code == 200:
-                if any(marker in frag_resp.text for marker in ("On auction", "Place a bid", "For sale", "Sold")):
-                    last_http_debug += "|frag:taken"
-                    return False
-        except Exception:
-            pass
-
         return True
     except Exception as e:
         last_http_debug = f"@{username}|err:{type(e).__name__}"
