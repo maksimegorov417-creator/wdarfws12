@@ -180,33 +180,31 @@ async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> 
     )
 
     if keyword:
-        task_instruction = f"""Generate 50 high-resale Telegram usernames containing '{keyword}' (STRICTLY {target_len if 5 <= target_len <= 8 else 6} characters long).
-Combine '{keyword}' only with commercially valuable roots or clean realistic endings so a buyer on Fragment would actually pay money for it."""
+        task_instruction = f"""Generate 50 available-looking Telegram usernames containing '{keyword}' (STRICTLY {target_len if 5 <= target_len <= 8 else 6} characters long).
+Combine '{keyword}' with fresh, less obvious commercial roots or creative realistic endings so they are NOT already taken on Telegram."""
     elif target_len == 5:
-        task_instruction = """Generate 50 high-liquidity 5-letter Telegram usernames (STRICTLY 5 letters long) optimized for resale on Fragment:
-- Focus on clean alternating CVCVC or VCVCV phonetic patterns, realistic personal names, surnames, or crisp 5-letter brand words (references: rethos, valen, kirox, solis, taron, loren, daron, miran).
-- Must look like an expensive personal tag that someone can easily dictate over the phone and want as their main profile handle."""
+        task_instruction = """Generate 50 rare, pronounceable 5-letter Telegram usernames (STRICTLY 5 letters long) that are likely UNREGISTERED:
+- Avoid ultra-common names like 'valen', 'solis', 'taron'. Instead create fresh, exotic-sounding Latin/Japanese/fantasy phonetic 5-letter names (CVCVC / VCVCV) using varied consonants including v, k, z, r, m, l (examples of style: zevor, kalin, riven, vykor, mezon, talix)."""
     elif target_len == 6:
-        task_instruction = """Generate 50 high-liquidity 6-letter Telegram usernames (STRICTLY 6 letters long) optimized for resale on Fragment:
+        task_instruction = """Generate 50 rare, pronounceable 6-letter Telegram usernames (STRICTLY 6 letters long) that are likely UNREGISTERED:
 - Split 50/50 between:
-  1. Expensive-looking 6-letter personal names/surnames/aliases (references: xavior, rethos, cassian, damian, sorin, kaelor).
-  2. Crisp 3+3 commercial/crypto root pairs with real business utility (references: tonpay, dexhub, solbit, finlab, getdao, payvox, bitlaw).
-- Every username must look like a ready-to-buy brand or high-status personal handle."""
+  1. Uncommon but smooth 6-letter personal aliases/surnames (style: xavior, rethos, kaelor, veyron, zoltan, darven).
+  2. Fresh 3+3 commercial/crypto root blends using less saturated prefixes/suffixes (style: payzen, dexora, tonvox, bitlum, solnex, finzor)."""
     else:
         task_instruction = f"""Generate 50 high-liquidity {target_len}-letter commercial/crypto Telegram usernames (STRICTLY {target_len} letters long) optimized for resale:
-- Strict combination of Root 1 + Root 2 where BOTH roots have clear commercial meaning and logical synergy for a real business, channel, or Web3 project (references: lomipay, tonlovo, btcaas, doxess, fincore, vaultex).
+- Strict combination of Root 1 + Root 2 where BOTH roots have clear commercial meaning and logical synergy for a real business, channel, or Web3 project (references: lomipay, tonlovo, btcaas, doxess, fincore, vaultex, paygrid, coinlab).
 - Strictly FORBIDDEN: meaningless random pairings like cashfog or vipbeam."""
 
-    prompt = f"""You are a professional domain and Telegram username broker (Fragment / TON market). Your ONLY goal is generating usernames that REAL BUYERS will pay money for — not just "pretty" random strings.
+    prompt = f"""You are a professional domain and Telegram username broker (Fragment / TON market). Your goal is generating usernames that REAL BUYERS will pay money for AND that are NOT already taken by millions of users.
 
 {task_instruction}
 
 Strict Market Rules:
 - Maximum 8 characters long. Only lowercase English letters (a-z).
 - Strictly NO prefixes: vip, pro, top.
-- DO NOT use letters x, y, z, q, w just to "decorate" a word.
-- DO NOT make intentional misspellings (no 'fyre' instead of 'fire', no 'kyn' instead of 'kin').
-- Must pass the "radio test": easy to read, pronounce, and spell on the first try.
+- Maximum ONE rare letter (x, y, z, q, w) per word — never spam them.
+- DO NOT make ugly typos (no 'fyre' instead of 'fire').
+- Must pass the "radio test": easy to read, pronounce, and spell.
 - {avoid_block}
 - Return ONLY a valid JSON array of strings."""
 
@@ -218,7 +216,7 @@ Strict Market Rules:
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.7,
+                    temperature=0.85,
                 ),
             )
             raw_list = json.loads(response.text)
@@ -319,7 +317,7 @@ async def background_collector():
         collector_status = f"Ошибка Telethon: {e}"
         return
 
-    priority_lengths = [5, 6, 5, 6, 5, 6, 5, 6, 7, 8]
+    priority_lengths = [6, 7, 6, 8, 5, 6, 7, 6, 8, 7]
     cycle = 0
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
