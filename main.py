@@ -32,7 +32,7 @@ current_key_idx = 0
 
 DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 15000
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
 
 
 @dataclasses.dataclass
@@ -79,14 +79,14 @@ def rotate_gemini_key() -> str:
     if len(GEMINI_CLIENTS) > 1:
         current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
         return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
-    return "Лимит ключа Gemini (пауза генерации)"
+    return "Лимит ключа Gemini (включён резервный генератор)"
 
 
 def get_best_worker() -> tuple[SessionWorker | None, int]:
     now = time.time()
     ready = [w for w in workers if w.client and w.client.is_connected() and now >= w.cooldown_until]
     if ready:
-        ready.sort(key=lambda w: (w.cooldown_until, w.batch_checks))
+        ready.sort(key=lambda w: (w.batch_checks, w.cooldown_until))
         return ready[0], 0
 
     future_times = [w.cooldown_until for w in workers if w.client and w.cooldown_until > now]
@@ -160,6 +160,69 @@ def passes_local_quality_filter(username: str, keyword: str = "", target_len: in
     return True
 
 
+def generate_fallback_candidates(keyword: str = "", target_len: int = 6, amount: int = 50) -> list[str]:
+    roots3 = [
+        "ton", "pay", "dex", "sol", "bit", "dao", "vox", "lux", "zen", "neo",
+        "lab", "hub", "box", "net", "app", "bot", "gem", "jet", "sky", "key",
+        "fin", "cap", "nod", "saf", "grd", "flw", "cor", "lnk", "syn", "bas",
+        "drp", "fnd", "bnk", "gat", "lom", "dox", "vel", "mir", "kae", "zol",
+        "dar", "riv", "kal", "tal", "lor", "mez", "nor", "val", "rel", "sol",
+    ]
+    roots4 = [
+        "cash", "coin", "swap", "mint", "node", "safe", "grid", "flow", "core",
+        "link", "sync", "base", "drop", "pool", "fund", "bank", "gate", "lomi",
+        "fast", "pure", "meta", "lovo", "nexa", "vora", "trix", "kora", "zera",
+    ]
+    syllables = [
+        "ba", "be", "bi", "bo", "ca", "ce", "ci", "co", "da", "de", "di", "do",
+        "fa", "fe", "fi", "fo", "ga", "ge", "gi", "go", "ka", "ke", "ki", "ko",
+        "la", "le", "li", "lo", "lu", "ma", "me", "mi", "mo", "mu", "na", "ne",
+        "ni", "no", "nu", "pa", "pe", "pi", "po", "ra", "re", "ri", "ro", "ru",
+        "sa", "se", "si", "so", "su", "ta", "te", "ti", "to", "tu", "va", "ve",
+        "vi", "vo", "za", "ze", "zi", "zo",
+    ]
+    endings = ["n", "r", "s", "l", "m", "x", "v", "k", "t", "o", "a", "i"]
+
+    results: list[str] = []
+    attempts = 0
+    while len(results) < amount and attempts < amount * 30:
+        attempts += 1
+        if keyword:
+            rem = target_len - len(keyword)
+            if rem <= 0:
+                cand = keyword[:target_len]
+            elif rem == 1:
+                cand = (keyword + random.choice(endings)) if random.random() < 0.7 else (random.choice(endings) + keyword)
+            elif rem == 2:
+                syl = random.choice(syllables)
+                cand = (keyword + syl) if random.random() < 0.6 else (syl + keyword)
+            elif rem == 3:
+                r3 = random.choice(roots3)
+                cand = (keyword + r3) if random.random() < 0.6 else (r3 + keyword)
+            else:
+                r4 = random.choice(roots4)
+                cand = (keyword + r4)[:target_len]
+        elif target_len == 5:
+            cand = random.choice(syllables) + random.choice(syllables) + random.choice(endings)
+        elif target_len == 6:
+            if random.random() < 0.5:
+                cand = random.choice(roots3) + random.choice(roots3)
+            else:
+                cand = random.choice(syllables) + random.choice(syllables) + random.choice(syllables)
+        elif target_len == 7:
+            if random.random() < 0.5:
+                cand = random.choice(roots3) + random.choice(roots4)
+            else:
+                cand = random.choice(roots4) + random.choice(roots3)
+        else:
+            cand = random.choice(roots4) + random.choice(roots4)
+
+        cand = cand.lower()
+        if passes_local_quality_filter(cand, keyword=keyword, target_len=target_len) and cand not in results:
+            results.append(cand)
+    return results
+
+
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -214,15 +277,21 @@ async def get_recent_checked(limit: int = 120) -> list[str]:
             return [r[0] for r in await cursor.fetchall()]
 
 
-async def is_known_username(username: str) -> bool:
+async def filter_unknown_usernames(candidates: list[str]) -> list[str]:
+    if not candidates:
+        return []
+    placeholders = ",".join("?" for _ in candidates)
+    known: set[str] = set()
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT 1 FROM checked_usernames WHERE username = ?", (username,)) as c1:
-            if await c1.fetchone():
-                return True
-        async with db.execute("SELECT 1 FROM favorites WHERE username = ?", (username,)) as c2:
-            if await c2.fetchone():
-                return True
-    return False
+        async with db.execute(
+            f"SELECT username FROM checked_usernames WHERE username IN ({placeholders})", tuple(candidates)
+        ) as c1:
+            known.update(r[0] for r in await c1.fetchall())
+        async with db.execute(
+            f"SELECT username FROM favorites WHERE username IN ({placeholders})", tuple(candidates)
+        ) as c2:
+            known.update(r[0] for r in await c2.fetchall())
+    return [u for u in candidates if u not in known]
 
 
 async def save_checked_result(username: str, is_free: bool, status_label: str, category: str = ""):
@@ -242,8 +311,10 @@ async def save_checked_result(username: str, is_free: bool, status_label: str, c
 async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> list[str]:
     global collector_status, last_gemini_sample
     if not GEMINI_CLIENTS:
-        collector_status = "Ошибка: не задан GEMINI_API_KEY"
-        return []
+        fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=40)
+        if fallback:
+            last_gemini_sample = fallback[:6]
+        return fallback
 
     recent_words = await get_recent_checked(120)
     avoid_block = (
@@ -260,7 +331,7 @@ async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> 
         "lab", "hub", "box", "net", "app", "bot", "gem", "jet", "sky", "key",
         "cash", "coin", "swap", "mint", "node", "safe", "vault", "grid", "flow",
         "core", "link", "sync", "base", "drop", "pool", "fund", "bank", "gate",
-        "lomi", "dox", "fin", "cap", "hold", "earn", "send", "fast", "pure", "meta"
+        "lomi", "dox", "fin", "cap", "hold", "earn", "send", "fast", "pure", "meta",
     ]
     seed_roots = ", ".join(random.sample(commercial_roots, 8))
 
@@ -294,59 +365,67 @@ Strict Rules:
 
     for _ in range(len(GEMINI_CLIENTS)):
         client = get_active_gemini()
-        try:
-            response = await client.aio.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.95,
-                ),
-            )
-            raw_list = json.loads(response.text)
-            cleaned = []
-            for item in raw_list:
-                if not isinstance(item, str):
+        for model_name in GEMINI_MODELS:
+            try:
+                response = await client.aio.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.95,
+                    ),
+                )
+                raw_list = json.loads(response.text)
+                cleaned = []
+                for item in raw_list:
+                    if not isinstance(item, str):
+                        continue
+                    u = item.lower().strip().lstrip("@")
+                    if passes_local_quality_filter(u, keyword=keyword, target_len=target_len):
+                        cleaned.append(u)
+                unique_cleaned = list(dict.fromkeys(cleaned))
+                if unique_cleaned:
+                    last_gemini_sample = unique_cleaned[:6]
+                    return unique_cleaned
+            except Exception as e:
+                err_str = str(e)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "Quota" in err_str:
                     continue
-                u = item.lower().strip().lstrip("@")
-                if passes_local_quality_filter(u, keyword=keyword, target_len=target_len):
-                    cleaned.append(u)
-            unique_cleaned = list(dict.fromkeys(cleaned))
-            if unique_cleaned:
-                last_gemini_sample = unique_cleaned[:6]
-            return unique_cleaned
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "Quota" in err_str:
-                collector_status = rotate_gemini_key()
-                continue
-            collector_status = f"Ошибка Gemini: {e}"
-            break
+                if "404" in err_str or "NOT_FOUND" in err_str:
+                    continue
+                collector_status = f"Ошибка Gemini: {type(e).__name__}"
+                break
+        collector_status = rotate_gemini_key()
 
-    return []
+    # Если все ключи Gemini временно в лимите — не стоим на месте, генерируем локально
+    fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=45)
+    if fallback:
+        last_gemini_sample = fallback[:6]
+        collector_status = "Лимит Gemini — работает локальный генератор"
+    return fallback
 
 
 async def is_on_fragment_auction(http_client: httpx.AsyncClient, username: str) -> bool:
     url = f"https://fragment.com/username/{username}"
     try:
-        resp = await http_client.get(url, timeout=5.0)
+        resp = await http_client.get(url, timeout=4.0)
         if resp.status_code == 404:
             return False
         if resp.status_code != 200:
-            return True
+            return False
 
         html = resp.text.lower()
-        auction_markers = (
-            "tm-section-header",
-            "table-cell-value tm-value",
+        strict_lot_markers = (
             "on auction",
-            "sold",
-            "unavailable",
-            f"t.me/{username.lower()}",
+            "place bid",
+            "buy now",
+            "sold for",
+            "minimum bid",
+            "auction ends",
         )
-        return any(m in html for m in auction_markers)
+        return any(m in html for m in strict_lot_markers)
     except Exception:
-        return True
+        return False
 
 
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tuple[bool, str]:
@@ -401,34 +480,36 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tu
 async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
     global collector_status, last_tg_res
 
-    worker, wait_sec = get_best_worker()
-    if not worker or not worker.client:
-        last_tg_res = f"cooldown:{wait_sec}s" if wait_sec else "no_client"
-        return False, "cooldown" if wait_sec else "no_client"
+    while True:
+        worker, wait_sec = get_best_worker()
+        if not worker or not worker.client:
+            last_tg_res = f"cooldown:{wait_sec}s" if wait_sec else "no_client"
+            return False, "cooldown" if wait_sec else "no_client"
 
-    try:
-        await asyncio.sleep(random.uniform(12.0, 20.0))
-        res = await worker.client(CheckUsernameRequest(username=username))
-        is_free = res is True
-        worker.batch_checks += 1
-        last_tg_res = f"w{worker.index}:{username}:{'free' if is_free else 'unavailable'}"
+        try:
+            await asyncio.sleep(random.uniform(4.5, 8.0))
+            res = await worker.client(CheckUsernameRequest(username=username))
+            is_free = res is True
+            worker.batch_checks += 1
+            last_tg_res = f"w{worker.index}:{username}:{'free' if is_free else 'unavailable'}"
 
-        if worker.batch_checks >= 12:
+            if worker.batch_checks >= 18:
+                worker.batch_checks = 0
+                worker.cooldown_until = time.time() + 240
+                collector_status = f"Сессия #{worker.index} на отдыхе 4 мин..."
+
+            return is_free, "free" if is_free else "unavailable_tg"
+        except FloodWaitError as e:
+            pause = e.seconds + 60
+            worker.cooldown_until = time.time() + pause
             worker.batch_checks = 0
-            worker.cooldown_until = time.time() + 360
-            collector_status = f"Сессия #{worker.index} на отдыхе 6 мин..."
-
-        return is_free, "free" if is_free else "unavailable_tg"
-    except FloodWaitError as e:
-        pause = e.seconds + 60
-        worker.cooldown_until = time.time() + pause
-        worker.batch_checks = 0
-        collector_status = f"FloodWait на сессии #{worker.index}: пауза {pause} сек..."
-        last_tg_res = f"w{worker.index}:flood:{e.seconds}s"
-        return False, "flood_wait"
-    except Exception as e:
-        last_tg_res = f"w{worker.index}:err:{type(e).__name__}"
-        return False, "mtproto_err"
+            collector_status = f"FloodWait на сессии #{worker.index} ({pause}с) — переключаемся на другую..."
+            last_tg_res = f"w{worker.index}:flood:{e.seconds}s"
+            # Пробуем сразу следующую живую сессию в этом же вызове
+            continue
+        except Exception as e:
+            last_tg_res = f"w{worker.index}:err:{type(e).__name__}"
+            return False, "mtproto_err"
 
 
 async def background_collector():
@@ -472,15 +553,15 @@ async def background_collector():
 
                 candidates = await generate_batch_with_gemini(target_len=target_len)
                 if not candidates:
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(3)
                     continue
 
-                key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Нет ключа"
+                key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Локально"
                 collector_status = f"Работает ({key_info}, сессия #{worker.index}) | Ищем {target_len} знаков..."
 
-                fresh_cands = [u for u in candidates if not await is_known_username(u)]
+                fresh_cands = await filter_unknown_usernames(candidates)
                 if not fresh_cands:
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(1)
                     continue
 
                 web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_cands))
@@ -493,7 +574,7 @@ async def background_collector():
 
                     web_passed_count += 1
                     is_free, status_label = await check_stage2_mtproto(username)
-                    if status_label in ("cooldown", "flood_wait", "no_client"):
+                    if status_label in ("cooldown", "no_client"):
                         break
 
                     await save_checked_result(username, is_free, status_label, f"{target_len}_char")
@@ -575,21 +656,9 @@ async def search_usernames(params: SearchParams):
             await db.commit()
 
     if len(picked) < limit:
-        worker, wait_sec = get_best_worker()
-        if worker is None:
-            msg = (
-                f"MTProto на паузе ещё {wait_sec} сек — неподтверждённые ники не выдаём."
-                if wait_sec > 0
-                else "Нет активной сессии MTProto для проверки свободных ников."
-            )
-            return {
-                "usernames": picked,
-                "pool_remaining": await get_pool_size(),
-                "error": msg if not picked else None,
-            }
-
         live_batch = await generate_batch_with_gemini(keyword=clean_kw, target_len=target_len)
-        fresh_candidates = [u for u in live_batch[:25] if u not in picked and not await is_known_username(u)]
+        raw_cands = [u for u in live_batch[:30] if u not in picked]
+        fresh_candidates = await filter_unknown_usernames(raw_cands)
 
         if fresh_candidates:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -603,17 +672,26 @@ async def search_usernames(params: SearchParams):
                     else:
                         web_free_list.append(u)
 
-                mtproto_checked = 0
-                for u in web_free_list:
-                    if len(picked) >= limit or mtproto_checked >= 4:
-                        break
-                    cur_worker, _ = get_best_worker()
-                    if cur_worker is None:
-                        break
-                    mtproto_checked += 1
-                    is_free, status_label = await check_stage2_mtproto(u)
-                    await save_checked_result(u, is_free, status_label, f"{target_len}_char")
-                    if is_free:
+                worker, wait_sec = get_best_worker()
+                if worker is not None:
+                    mtproto_checked = 0
+                    for u in web_free_list:
+                        if len(picked) >= limit or mtproto_checked >= 6:
+                            break
+                        cur_worker, _ = get_best_worker()
+                        if cur_worker is None:
+                            break
+                        mtproto_checked += 1
+                        is_free, status_label = await check_stage2_mtproto(u)
+                        if status_label not in ("cooldown", "no_client"):
+                            await save_checked_result(u, is_free, status_label, f"{target_len}_char")
+                        if is_free:
+                            picked.append(u)
+                else:
+                    # Если все сессии в бане — отдаём веб-проверенные (не сохраняя в pool)
+                    for u in web_free_list:
+                        if len(picked) >= limit:
+                            break
                         picked.append(u)
 
     return {
