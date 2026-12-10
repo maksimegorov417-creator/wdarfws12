@@ -40,6 +40,7 @@ web_passed_count: int = 0
 last_tg_res: str = "ожидание"
 last_http_debug: str = "нет запросов"
 last_gemini_sample: list[str] = []
+EMPTY_TG_DESC_TEXT: str | None = None
 
 class SearchParams(BaseModel):
     keyword: str = ""
@@ -139,7 +140,7 @@ async def get_checked_count() -> int:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
-async def get_recent_checked(limit: int = 80) -> list[str]:
+async def get_recent_checked(limit: int = 120) -> list[str]:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT username FROM checked_usernames ORDER BY checked_at DESC LIMIT ?", (limit,)
@@ -174,39 +175,50 @@ async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> 
         collector_status = "Ошибка: не задан GEMINI_API_KEY"
         return []
 
-    recent_words = await get_recent_checked(80)
+    recent_words = await get_recent_checked(120)
     avoid_block = (
-        f"DO NOT repeat or make same-root variations of these already checked words: {', '.join(recent_words)}."
+        f"STRICTLY FORBIDDEN to repeat or make slight variations of these already checked words: {', '.join(recent_words)}."
         if recent_words
         else ""
     )
 
+    letters_pool = list("abcdefghiklmnoprstuvz")
+    seed_letters = ", ".join(random.sample(letters_pool, 6))
+
+    commercial_roots = [
+        "ton", "pay", "dex", "sol", "bit", "dao", "vox", "lux", "zen", "neo",
+        "lab", "hub", "box", "net", "app", "bot", "gem", "jet", "sky", "key",
+        "cash", "coin", "swap", "mint", "node", "safe", "vault", "grid", "flow",
+        "core", "link", "sync", "base", "drop", "pool", "fund", "bank", "gate",
+        "lomi", "dox", "fin", "cap", "hold", "earn", "send", "fast", "pure", "meta"
+    ]
+    seed_roots = ", ".join(random.sample(commercial_roots, 8))
+
     if keyword:
-        task_instruction = f"""Generate 50 available-looking Telegram usernames containing '{keyword}' (STRICTLY {target_len if 5 <= target_len <= 8 else 6} characters long).
-Combine '{keyword}' with fresh, less obvious commercial roots or creative realistic endings so they are NOT already taken on Telegram."""
+        task_instruction = f"""Generate 50 fresh, unregistered Telegram usernames containing '{keyword}' (STRICTLY {target_len if 5 <= target_len <= 8 else 6} characters long).
+Combine '{keyword}' with diverse commercial roots (like {seed_roots}) or smooth realistic endings so they are NOT already taken."""
     elif target_len == 5:
-        task_instruction = """Generate 50 rare, pronounceable 5-letter Telegram usernames (STRICTLY 5 letters long) that are likely UNREGISTERED:
-- Avoid ultra-common names like 'valen', 'solis', 'taron'. Instead create fresh, exotic-sounding Latin/Japanese/fantasy phonetic 5-letter names (CVCVC / VCVCV) using varied consonants including v, k, z, r, m, l (examples of style: zevor, kalin, riven, vykor, mezon, talix)."""
+        task_instruction = f"""Generate 50 unique, pronounceable 5-letter Telegram usernames (STRICTLY 5 letters long) starting mostly with [{seed_letters}]:
+- Create diverse, smooth Latin/European/fantasy phonetic 5-letter personal names or crisp brand tags (CVCVC / VCVCV) that are not yet registered (style: zevor, kalin, riven, vykor, mezon, talix, loren, daron)."""
     elif target_len == 6:
-        task_instruction = """Generate 50 rare, pronounceable 6-letter Telegram usernames (STRICTLY 6 letters long) that are likely UNREGISTERED:
+        task_instruction = f"""Generate 50 unique, high-liquidity 6-letter Telegram usernames (STRICTLY 6 letters long) starting mostly with [{seed_letters}]:
 - Split 50/50 between:
-  1. Uncommon but smooth 6-letter personal aliases/surnames (style: xavior, rethos, kaelor, veyron, zoltan, darven).
-  2. Fresh 3+3 commercial/crypto root blends using less saturated prefixes/suffixes (style: payzen, dexora, tonvox, bitlum, solnex, finzor)."""
+  1. Diverse 6-letter personal aliases/surnames (style: relvia, veltor, mirano, kaelor, veyron, zoltan, darven).
+  2. Fresh 3+3 commercial/crypto root pairs using varied roots like [{seed_roots}] (style: tonlovo, payzen, dexora, solnex, bitlum)."""
     else:
-        task_instruction = f"""Generate 50 high-liquidity {target_len}-letter commercial/crypto Telegram usernames (STRICTLY {target_len} letters long) optimized for resale:
-- Strict combination of Root 1 + Root 2 where BOTH roots have clear commercial meaning and logical synergy for a real business, channel, or Web3 project (references: lomipay, tonlovo, btcaas, doxess, fincore, vaultex, paygrid, coinlab).
+        task_instruction = f"""Generate 50 unique, high-liquidity {target_len}-letter commercial/crypto Telegram usernames (STRICTLY {target_len} letters long) starting mostly with [{seed_letters}]:
+- Combine varied meaningful roots like [{seed_roots}] into logical, brandable 2-root compounds (references: lomipay, tonlovo, btcaas, doxess, fincore, paygrid).
 - Strictly FORBIDDEN: meaningless random pairings like cashfog or vipbeam."""
 
-    prompt = f"""You are a professional domain and Telegram username broker (Fragment / TON market). Your goal is generating usernames that REAL BUYERS will pay money for AND that are NOT already taken by millions of users.
+    prompt = f"""You are a professional domain and Telegram username broker (Fragment / TON market). Generate brand-new, unregistered usernames that real buyers will pay for.
 
 {task_instruction}
 
-Strict Market Rules:
+Strict Rules:
 - Maximum 8 characters long. Only lowercase English letters (a-z).
 - Strictly NO prefixes: vip, pro, top.
-- Maximum ONE rare letter (x, y, z, q, w) per word — never spam them.
-- DO NOT make ugly typos (no 'fyre' instead of 'fire').
-- Must pass the "radio test": easy to read, pronounce, and spell.
+- Maximum ONE rare letter (x, y, z, q, w) per word.
+- No ugly typos. Must be smooth, readable, and easy to pronounce.
 - {avoid_block}
 - Return ONLY a valid JSON array of strings."""
 
@@ -218,7 +230,7 @@ Strict Market Rules:
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.85,
+                    temperature=0.95,
                 ),
             )
             raw_list = json.loads(response.text)
@@ -243,9 +255,16 @@ Strict Market Rules:
 
     return []
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
-    global last_http_debug
+    global last_http_debug, EMPTY_TG_DESC_TEXT
     try:
         s = chr(47)
+        if EMPTY_TG_DESC_TEXT is None:
+            dummy_url = "https:" + s + s + "t.me" + s + "zzz_empty_probe_9918273"
+            dummy_resp = await http_client.get(dummy_url, timeout=4.5)
+            d_match = re.search(r'class="tgme_page_description"[^>]*>(.*?)</div>', dummy_resp.text, re.DOTALL)
+            d_raw = re.sub(r"<[^>]+>", "", d_match.group(1)).strip() if d_match else ""
+            EMPTY_TG_DESC_TEXT = d_raw.replace("zzz_empty_probe_9918273", "{user}")
+
         tg_url = "https:" + s + s + "t.me" + s + username
         tg_resp = await http_client.get(tg_url, timeout=4.5)
         html_tg = tg_resp.text
@@ -253,15 +272,16 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         has_photo = 'class="tgme_page_photo_image"' in html_tg
         desc_match = re.search(r'class="tgme_page_description"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
         desc_text = re.sub(r"<[^>]+>", "", desc_match.group(1)).strip() if desc_match else ""
-        has_desc = len(desc_text) > 0
+        normalized_desc = desc_text.replace(username, "{user}")
+        has_real_desc = bool(desc_text) and normalized_desc != EMPTY_TG_DESC_TEXT
+
         extra_match = re.search(r'class="tgme_page_extra"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
         extra_text = extra_match.group(1).strip().lower() if extra_match else ""
 
-        last_http_debug = f"@{username}|st:{tg_resp.status_code}|ph:{has_photo}|ds:{has_desc}|ex:{extra_text[:25]}"
+        last_http_debug = f"@{username}|ph:{has_photo}|ds:{has_real_desc}|ex:{extra_text[:25]}"
 
-        if has_photo or has_desc:
+        if has_photo or has_real_desc:
             return False
-
 
         if extra_text and any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
             return False
@@ -369,17 +389,17 @@ async def background_collector():
                 key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Нет ключа"
                 collector_status = f"Работает ({key_info}) | Ищем ликвид {target_len} знаков..."
 
-                for username in candidates:
-                    if await get_pool_size() >= POOL_LIMIT:
-                        break
-                    if time.time() < mtproto_cooldown_until:
-                        break
-                    if await is_known_username(username):
-                        continue
+                fresh_cands = [u for u in candidates if not await is_known_username(u)]
+                if not fresh_cands:
+                    await asyncio.sleep(2)
+                    continue
 
-                    if not await check_stage1_http(http_client, username):
+                web_flags = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_cands))
+                for username, passed_web in zip(fresh_cands, web_flags):
+                    if await get_pool_size() >= POOL_LIMIT or time.time() < mtproto_cooldown_until:
+                        break
+                    if not passed_web:
                         await save_checked_result(username, False, "taken_web")
-                        await asyncio.sleep(0.3)
                         continue
 
                     web_passed_count += 1
