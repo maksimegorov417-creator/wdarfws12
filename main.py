@@ -245,7 +245,8 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         tg_url = "https:" + s + s + "t.me" + s + username
         tg_resp = await http_client.get(tg_url, timeout=4.5)
         html_tg = tg_resp.text
-        if 'class="tgme_page_title"' in html_tg or 'class="tgme_page_extra"' in html_tg or "Send Message" in html_tg:
+        if 'class="tgme_page_extra"' in html_tg or "Send Message" in html_tg:
+
             return False
 
         try:
