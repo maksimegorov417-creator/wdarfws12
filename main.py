@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import os
 import random
@@ -20,7 +21,9 @@ from telethon.tl.functions.account import CheckUsernameRequest
 
 API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
-SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
+
+RAW_SESSION_STRINGS = os.environ.get("SESSION_STRINGS") or os.environ.get("SESSION_STRING", "")
+SESSION_LIST = [s.strip() for s in RAW_SESSION_STRINGS.split(",") if s.strip()]
 
 RAW_GEMINI_KEYS = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_KEYS = [k.strip() for k in RAW_GEMINI_KEYS.split(",") if k.strip()]
@@ -31,16 +34,28 @@ DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 15000
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-tg_client: TelegramClient | None = None
+
+@dataclasses.dataclass
+class SessionWorker:
+    index: int
+    session_string: str
+    client: TelegramClient | None = None
+    cooldown_until: float = 0.0
+    batch_checks: int = 0
+
+
+workers: list[SessionWorker] = [
+    SessionWorker(index=i, session_string=s) for i, s in enumerate(SESSION_LIST)
+]
+
 bg_task: asyncio.Task | None = None
 collector_status: str = "Инициализация..."
-mtproto_cooldown_until: float = 0.0
-mtproto_checks_batch: int = 0
 web_passed_count: int = 0
 last_tg_res: str = "ожидание"
 last_http_debug: str = "нет запросов"
 last_gemini_sample: list[str] = []
 EMPTY_TG_DESC_TEXT: str | None = None
+
 
 class SearchParams(BaseModel):
     keyword: str = ""
@@ -48,13 +63,16 @@ class SearchParams(BaseModel):
     mode: str = "letters"
     count: int = 8
 
+
 class FavoriteItem(BaseModel):
     username: str
+
 
 def get_active_gemini() -> genai.Client | None:
     if not GEMINI_CLIENTS:
         return None
     return GEMINI_CLIENTS[current_key_idx % len(GEMINI_CLIENTS)]
+
 
 def rotate_gemini_key() -> str:
     global current_key_idx
@@ -62,6 +80,50 @@ def rotate_gemini_key() -> str:
         current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
         return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
     return "Лимит ключа Gemini (пауза генерации)"
+
+
+def get_best_worker() -> tuple[SessionWorker | None, int]:
+    now = time.time()
+    ready = [w for w in workers if w.client and w.client.is_connected() and now >= w.cooldown_until]
+    if ready:
+        ready.sort(key=lambda w: (w.cooldown_until, w.batch_checks))
+        return ready[0], 0
+
+    future_times = [w.cooldown_until for w in workers if w.client and w.cooldown_until > now]
+    if future_times:
+        return None, max(1, int(min(future_times) - now))
+    return None, 0
+
+
+async def init_tg_workers() -> None:
+    for w in workers:
+        try:
+            client = TelegramClient(
+                StringSession(w.session_string),
+                API_ID,
+                API_HASH,
+                device_model="PC 64bit",
+                system_version="Windows 10",
+                app_version="4.16.8",
+            )
+            await client.connect()
+            if await client.is_user_authorized():
+                w.client = client
+            else:
+                await client.disconnect()
+        except Exception:
+            w.client = None
+
+
+async def close_tg_workers() -> None:
+    for w in workers:
+        if w.client:
+            try:
+                await w.client.disconnect()
+            except Exception:
+                pass
+
+
 def passes_local_quality_filter(username: str, keyword: str = "", target_len: int = 0) -> bool:
     if not re.match(r"^[a-z][a-z0-9]{4,7}$", username):
         return False
@@ -97,6 +159,7 @@ def passes_local_quality_filter(username: str, keyword: str = "", target_len: in
 
     return True
 
+
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -128,11 +191,13 @@ async def init_db():
         )
         await db.commit()
 
+
 async def get_pool_size() -> int:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT COUNT(*) FROM available_pool") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
+
 
 async def get_checked_count() -> int:
     async with aiosqlite.connect(DB_PATH) as db:
@@ -140,12 +205,14 @@ async def get_checked_count() -> int:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
+
 async def get_recent_checked(limit: int = 120) -> list[str]:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT username FROM checked_usernames ORDER BY checked_at DESC LIMIT ?", (limit,)
         ) as cursor:
             return [r[0] for r in await cursor.fetchall()]
+
 
 async def is_known_username(username: str) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
@@ -157,18 +224,21 @@ async def is_known_username(username: str) -> bool:
                 return True
     return False
 
+
 async def save_checked_result(username: str, is_free: bool, status_label: str, category: str = ""):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "INSERT OR IGNORE INTO checked_usernames (username, status) VALUES (?, ?)",
             (username, status_label),
         )
-        if is_free:
+        if is_free and status_label == "free":
             await db.execute(
                 "INSERT OR IGNORE INTO available_pool (username, length, category) VALUES (?, ?, ?)",
                 (username, len(username), category),
             )
         await db.commit()
+
+
 async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> list[str]:
     global collector_status, last_gemini_sample
     if not GEMINI_CLIENTS:
@@ -254,7 +324,32 @@ Strict Rules:
             break
 
     return []
-async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
+
+
+async def is_on_fragment_auction(http_client: httpx.AsyncClient, username: str) -> bool:
+    url = f"https://fragment.com/username/{username}"
+    try:
+        resp = await http_client.get(url, timeout=5.0)
+        if resp.status_code == 404:
+            return False
+        if resp.status_code != 200:
+            return True
+
+        html = resp.text.lower()
+        auction_markers = (
+            "tm-section-header",
+            "table-cell-value tm-value",
+            "on auction",
+            "sold",
+            "unavailable",
+            f"t.me/{username.lower()}",
+        )
+        return any(m in html for m in auction_markers)
+    except Exception:
+        return True
+
+
+async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tuple[bool, str]:
     global last_http_debug, EMPTY_TG_DESC_TEXT
     try:
         s = chr(47)
@@ -269,6 +364,10 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         tg_resp = await http_client.get(tg_url, timeout=4.5)
         html_tg = tg_resp.text
 
+        if "fragment.com" in html_tg.lower():
+            last_http_debug = f"@{username}|fragment_in_tg"
+            return False, "fragment_tg"
+
         has_photo = 'class="tgme_page_photo_image"' in html_tg
         desc_match = re.search(r'class="tgme_page_description"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
         desc_text = re.sub(r"<[^>]+>", "", desc_match.group(1)).strip() if desc_match else ""
@@ -281,73 +380,69 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         last_http_debug = f"@{username}|ph:{has_photo}|ds:{has_real_desc}|ex:{extra_text[:25]}"
 
         if has_photo or has_real_desc:
-            return False
+            return False, "taken_web"
 
-        if extra_text and any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
-            return False
+        if extra_text and any(
+            w in extra_text
+            for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen", "channel", "group")
+        ):
+            return False, "taken_web"
 
-        return True
+        if await is_on_fragment_auction(http_client, username):
+            last_http_debug = f"@{username}|fragment_lot"
+            return False, "fragment_lot"
+
+        return True, "web_ok"
     except Exception as e:
         last_http_debug = f"@{username}|err:{type(e).__name__}"
-        return False
+        return False, "web_err"
+
 
 async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
-    global tg_client, mtproto_cooldown_until, mtproto_checks_batch, collector_status, last_tg_res
+    global collector_status, last_tg_res
 
-    if not tg_client or not tg_client.is_connected():
-        last_tg_res = "no_client"
-        return False, "no_client"
-
-    now = time.time()
-    if now < mtproto_cooldown_until:
-        last_tg_res = "cooldown"
-        return False, "cooldown"
+    worker, wait_sec = get_best_worker()
+    if not worker or not worker.client:
+        last_tg_res = f"cooldown:{wait_sec}s" if wait_sec else "no_client"
+        return False, "cooldown" if wait_sec else "no_client"
 
     try:
-        await asyncio.sleep(random.uniform(10.0, 15.0))
-        res = await tg_client(CheckUsernameRequest(username=username))
-        mtproto_checks_batch += 1
-        last_tg_res = f"{username}:{'free' if res else 'reserved'}"
+        await asyncio.sleep(random.uniform(12.0, 20.0))
+        res = await worker.client(CheckUsernameRequest(username=username))
+        is_free = res is True
+        worker.batch_checks += 1
+        last_tg_res = f"w{worker.index}:{username}:{'free' if is_free else 'unavailable'}"
 
-        if mtproto_checks_batch >= 18:
-            mtproto_checks_batch = 0
-            mtproto_cooldown_until = time.time() + 270
-            collector_status = "Защита аккаунта: плановый отдых 4.5 мин..."
+        if worker.batch_checks >= 12:
+            worker.batch_checks = 0
+            worker.cooldown_until = time.time() + 360
+            collector_status = f"Сессия #{worker.index} на отдыхе 6 мин..."
 
-        return bool(res), "free" if res else "reserved_tg"
+        return is_free, "free" if is_free else "unavailable_tg"
     except FloodWaitError as e:
-        wait_sec = e.seconds + 30
-        mtproto_cooldown_until = time.time() + wait_sec
-        collector_status = f"FloodWait: пауза {wait_sec} сек..."
-        last_tg_res = f"flood_wait:{e.seconds}s"
+        pause = e.seconds + 60
+        worker.cooldown_until = time.time() + pause
+        worker.batch_checks = 0
+        collector_status = f"FloodWait на сессии #{worker.index}: пауза {pause} сек..."
+        last_tg_res = f"w{worker.index}:flood:{e.seconds}s"
         return False, "flood_wait"
     except Exception as e:
-        last_tg_res = f"err:{type(e).__name__}"
+        last_tg_res = f"w{worker.index}:err:{type(e).__name__}"
         return False, "mtproto_err"
 
+
 async def background_collector():
-    global tg_client, collector_status, web_passed_count
+    global collector_status, web_passed_count
     await asyncio.sleep(2)
 
-    if not SESSION_STRING:
-        collector_status = "Ошибка: не задан SESSION_STRING"
+    if not SESSION_LIST:
+        collector_status = "Ошибка: не задан SESSION_STRING / SESSION_STRINGS"
         return
 
-    try:
-        tg_client = TelegramClient(
-            StringSession(SESSION_STRING),
-            API_ID,
-            API_HASH,
-            device_model="PC 64bit",
-            system_version="Windows 10",
-            app_version="4.16.8",
-        )
-        await tg_client.connect()
-        if not await tg_client.is_user_authorized():
-            collector_status = "Ошибка: SESSION_STRING не авторизован"
-            return
-    except Exception as e:
-        collector_status = f"Ошибка Telethon: {e}"
+    await init_tg_workers()
+    active_count = sum(1 for w in workers if w.client is not None)
+    if active_count == 0:
+        collector_status = "Ошибка: ни одна сессия Telethon не авторизована"
         return
 
     priority_lengths = [6, 7, 6, 8, 5, 6, 7, 6, 8, 7]
@@ -362,10 +457,14 @@ async def background_collector():
                     await asyncio.sleep(20)
                     continue
 
-                rem_cd = int(mtproto_cooldown_until - time.time())
-                if rem_cd > 0:
-                    collector_status = f"Ожидание паузы MTProto: {rem_cd} сек..."
-                    await asyncio.sleep(min(rem_cd, 15))
+                worker, wait_sec = get_best_worker()
+                if worker is None:
+                    collector_status = (
+                        f"Ожидание паузы MTProto: {wait_sec} сек..."
+                        if wait_sec > 0
+                        else "Нет активных сессий MTProto"
+                    )
+                    await asyncio.sleep(min(max(wait_sec, 5), 15))
                     continue
 
                 target_len = priority_lengths[cycle % len(priority_lengths)]
@@ -377,19 +476,19 @@ async def background_collector():
                     continue
 
                 key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Нет ключа"
-                collector_status = f"Работает ({key_info}) | Ищем ликвид {target_len} знаков..."
+                collector_status = f"Работает ({key_info}, сессия #{worker.index}) | Ищем {target_len} знаков..."
 
                 fresh_cands = [u for u in candidates if not await is_known_username(u)]
                 if not fresh_cands:
                     await asyncio.sleep(2)
                     continue
 
-                web_flags = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_cands))
-                for username, passed_web in zip(fresh_cands, web_flags):
-                    if await get_pool_size() >= POOL_LIMIT or time.time() < mtproto_cooldown_until:
+                web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_cands))
+                for username, (passed_web, web_reason) in zip(fresh_cands, web_results):
+                    if await get_pool_size() >= POOL_LIMIT:
                         break
                     if not passed_web:
-                        await save_checked_result(username, False, "taken_web")
+                        await save_checked_result(username, False, web_reason)
                         continue
 
                     web_passed_count += 1
@@ -403,18 +502,21 @@ async def background_collector():
             except Exception as e:
                 collector_status = f"Ошибка цикла: {e}"
                 await asyncio.sleep(5)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bg_task, tg_client
+    global bg_task
     await init_db()
     bg_task = asyncio.create_task(background_collector())
     yield
     if bg_task:
         bg_task.cancel()
-    if tg_client:
-        await tg_client.disconnect()
+    await close_tg_workers()
+
 
 app = FastAPI(lifespan=lifespan)
+
 
 @app.get("/")
 async def index():
@@ -422,30 +524,34 @@ async def index():
         return FileResponse("index.html")
     return {"status": "ok", "pool_size": await get_pool_size()}
 
+
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
-    rem_cd = max(0, int(mtproto_cooldown_until - time.time()))
+    _, wait_sec = get_best_worker()
     return {
         "status": "ok",
         "collector": collector_status,
         "gemini_keys_loaded": len(GEMINI_CLIENTS),
+        "sessions_total": len(workers),
+        "sessions_ready_now": sum(
+            1 for w in workers if w.client and w.client.is_connected() and time.time() >= w.cooldown_until
+        ),
         "pool_size": await get_pool_size(),
         "total_checked": await get_checked_count(),
         "web_passed": web_passed_count,
-        "mtproto_wait_sec": rem_cd,
+        "mtproto_wait_sec": wait_sec,
         "last_tg_res": last_tg_res,
         "last_http_debug": last_http_debug,
         "last_gemini_sample": last_gemini_sample,
     }
 
+
 @app.post("/api/search")
 async def search_usernames(params: SearchParams):
-    global mtproto_cooldown_until
     clean_kw = params.keyword.lower().strip().lstrip("@")
     limit = max(1, min(params.count, 20))
     target_len = min(max(params.length, 5), 8)
     picked: list[str] = []
-
 
     if len(clean_kw) > 8:
         return {"error": "Максимальная длина ника — 8 символов!", "usernames": []}
@@ -469,8 +575,21 @@ async def search_usernames(params: SearchParams):
             await db.commit()
 
     if len(picked) < limit:
+        worker, wait_sec = get_best_worker()
+        if worker is None:
+            msg = (
+                f"MTProto на паузе ещё {wait_sec} сек — неподтверждённые ники не выдаём."
+                if wait_sec > 0
+                else "Нет активной сессии MTProto для проверки свободных ников."
+            )
+            return {
+                "usernames": picked,
+                "pool_remaining": await get_pool_size(),
+                "error": msg if not picked else None,
+            }
+
         live_batch = await generate_batch_with_gemini(keyword=clean_kw, target_len=target_len)
-        fresh_candidates = [u for u in live_batch[:35] if u not in picked and not await is_known_username(u)]
+        fresh_candidates = [u for u in live_batch[:25] if u not in picked and not await is_known_username(u)]
 
         if fresh_candidates:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -478,37 +597,23 @@ async def search_usernames(params: SearchParams):
                 web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_candidates))
 
                 web_free_list = []
-                for u, is_web_free in zip(fresh_candidates, web_results):
+                for u, (is_web_free, web_reason) in zip(fresh_candidates, web_results):
                     if not is_web_free:
-                        await save_checked_result(u, False, "taken_web")
+                        await save_checked_result(u, False, web_reason)
                     else:
                         web_free_list.append(u)
 
                 mtproto_checked = 0
                 for u in web_free_list:
-                    if len(picked) >= limit:
+                    if len(picked) >= limit or mtproto_checked >= 4:
                         break
-                    if (
-                        tg_client
-                        and tg_client.is_connected()
-                        and time.time() >= mtproto_cooldown_until
-                        and mtproto_checked < 6
-                    ):
-                        try:
-                            await asyncio.sleep(random.uniform(2.5, 3.5))
-                            mtproto_checked += 1
-                            free = bool(await tg_client(CheckUsernameRequest(username=u)))
-                            await save_checked_result(u, False, "live_picked" if free else "reserved_tg")
-                            if free:
-                                picked.append(u)
-                        except FloodWaitError as e:
-                            mtproto_cooldown_until = time.time() + e.seconds + 30
-                            await save_checked_result(u, False, "live_web_only")
-                            picked.append(u)
-                        except Exception:
-                            continue
-                    else:
-                        await save_checked_result(u, False, "live_web_only")
+                    cur_worker, _ = get_best_worker()
+                    if cur_worker is None:
+                        break
+                    mtproto_checked += 1
+                    is_free, status_label = await check_stage2_mtproto(u)
+                    await save_checked_result(u, is_free, status_label, f"{target_len}_char")
+                    if is_free:
                         picked.append(u)
 
     return {
@@ -516,12 +621,14 @@ async def search_usernames(params: SearchParams):
         "pool_remaining": await get_pool_size(),
     }
 
+
 @app.get("/api/favorites")
 async def get_favorites():
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT username FROM favorites ORDER BY saved_at DESC") as cursor:
             rows = await cursor.fetchall()
             return {"favorites": [r[0] for r in rows]}
+
 
 @app.post("/api/favorites")
 async def add_favorite(item: FavoriteItem):
@@ -533,6 +640,7 @@ async def add_favorite(item: FavoriteItem):
         await db.execute("INSERT OR IGNORE INTO checked_usernames (username, status) VALUES (?, 'favorite')", (u,))
         await db.commit()
     return {"ok": True}
+
 
 @app.delete("/api/favorites/{username}")
 async def delete_favorite(username: str):
