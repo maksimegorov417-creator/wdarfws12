@@ -22,7 +22,6 @@ API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
 SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
 
-# Можно указать 1 ключ или несколько через запятую: key1,key2,key3
 RAW_GEMINI_KEYS = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_KEYS = [k.strip() for k in RAW_GEMINI_KEYS.split(",") if k.strip()]
 GEMINI_CLIENTS = [genai.Client(api_key=k) for k in GEMINI_KEYS]
@@ -62,10 +61,9 @@ def rotate_gemini_key() -> str:
     if len(GEMINI_CLIENTS) > 1:
         current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
         return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
-    return "Лимит единственного ключа (резервный режим)"
+    return "Лимит ключа Gemini (резервный генератор)"
 
 def fallback_smart_generator(keyword: str, target_len: int) -> list[str]:
-    """Резервный генератор на чистом Python, если все ключи Gemini временно в лимите."""
     syllables = ["ve", "ra", "zo", "ka", "li", "no", "xa", "mi", "tu", "ke", "sy", "lo", "da", "qi", "re", "vo", "ny", "fa"]
     affixes = ["ton", "dex", "hub", "lab", "pro", "pay", "dao", "vox", "zen", "neo", "lux", "bit", "fox", "sky"]
     out = set()
@@ -168,7 +166,6 @@ Style: {mode_part}
 Requirement: {kw_part}
 Rules: Must start with a letter a-z. Smooth pronunciation, high aesthetic value. Return ONLY a valid JSON array of strings."""
 
-    # Пробуем по очереди доступные ключи Gemini при лимите 429
     for _ in range(len(GEMINI_CLIENTS)):
         client = get_active_gemini()
         try:
@@ -204,12 +201,13 @@ Rules: Must start with a letter a-z. Smooth pronunciation, high aesthetic value.
             break
 
     return fallback_smart_generator(keyword, target_len)
-
-    if not gemini_client or not usernames:
+async def rate_usernames_with_gemini(usernames: list[str]) -> list[dict]:
+    client = get_active_gemini()
+    if not client or not usernames:
         return [{"username": u, "score": 8} for u in usernames]
     prompt = f"""Rate these available Telegram usernames from 1 to 10 by brandability and clean look: {json.dumps(usernames)}. Return ONLY a JSON array of objects {{"username": str, "score": int}} sorted descending."""
     try:
-        response = await gemini_client.aio.models.generate_content(
+        response = await client.aio.models.generate_content(
             model=GEMINI_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.3),
@@ -222,7 +220,6 @@ Rules: Must start with a letter a-z. Smooth pronunciation, high aesthetic value.
     return [{"username": u, "score": 8} for u in usernames]
 
 async def check_web_fast(http_client: httpx.AsyncClient, username: str) -> bool:
-    """Этап 1: Бесплатная безлимитная отсечка через t.me и Fragment."""
     try:
         s = chr(47)
         tg_url = "https:" + s + s + "t.me" + s + username
@@ -240,7 +237,6 @@ async def check_web_fast(http_client: httpx.AsyncClient, username: str) -> bool:
         return False
 
 async def check_hybrid(http_client: httpx.AsyncClient, username: str, use_slow_delay: bool = True) -> bool:
-    """Этап 2: Финальное подтверждение через MTProto (если аккаунт не в FloodWait)."""
     global tg_client, mtproto_cooldown_until
 
     if not await check_web_fast(http_client, username):
@@ -258,15 +254,11 @@ async def check_hybrid(http_client: httpx.AsyncClient, username: str, use_slow_d
         except Exception:
             return False
 
-    # Если MTProto на суточном FloodWait — возвращаем результат двойной веб-проверки (t.me + Fragment)
     return True
 
 async def background_collector():
     global tg_client, collector_status
     await asyncio.sleep(2)
-    if not gemini_client:
-        collector_status = "Ошибка: не задан GEMINI_API_KEY"
-        return
 
     if SESSION_STRING:
         try:
@@ -307,8 +299,9 @@ async def background_collector():
                     continue
 
                 rem_wait = int(mtproto_cooldown_until - time.time())
+                key_info = f"Ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}" if GEMINI_CLIENTS else "Резерв"
                 mode_label = f"Web+MTProto пауза {rem_wait}с" if rem_wait > 0 else "Гибрид Web+MTProto"
-                collector_status = f"Работает ({mode_label}) | {target_len} букв..."
+                collector_status = f"Работает ({mode_label} | {key_info}) | {target_len} букв..."
 
                 for username in candidates:
                     if await get_pool_size() >= POOL_LIMIT:
@@ -349,6 +342,7 @@ async def health():
     return {
         "status": "ok",
         "collector": collector_status,
+        "gemini_keys_loaded": len(GEMINI_CLIENTS),
         "pool_size": await get_pool_size(),
         "total_checked": await get_checked_count(),
     }
