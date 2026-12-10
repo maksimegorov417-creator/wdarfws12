@@ -79,7 +79,7 @@ def rotate_gemini_key() -> str:
     if len(GEMINI_CLIENTS) > 1:
         current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
         return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
-    return "Лимит ключа Gemini (включён резервный генератор)"
+    return "Лимит ключа Gemini (резервный генератор активен)"
 
 
 def get_best_worker() -> tuple[SessionWorker | None, int]:
@@ -160,7 +160,7 @@ def passes_local_quality_filter(username: str, keyword: str = "", target_len: in
     return True
 
 
-def generate_fallback_candidates(keyword: str = "", target_len: int = 6, amount: int = 50) -> list[str]:
+def generate_fallback_candidates(keyword: str = "", target_len: int = 6, amount: int = 60) -> list[str]:
     roots3 = [
         "ton", "pay", "dex", "sol", "bit", "dao", "vox", "lux", "zen", "neo",
         "lab", "hub", "box", "net", "app", "bot", "gem", "jet", "sky", "key",
@@ -185,7 +185,7 @@ def generate_fallback_candidates(keyword: str = "", target_len: int = 6, amount:
 
     results: list[str] = []
     attempts = 0
-    while len(results) < amount and attempts < amount * 30:
+    while len(results) < amount and attempts < amount * 40:
         attempts += 1
         if keyword:
             rem = target_len - len(keyword)
@@ -311,7 +311,7 @@ async def save_checked_result(username: str, is_free: bool, status_label: str, c
 async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> list[str]:
     global collector_status, last_gemini_sample
     if not GEMINI_CLIENTS:
-        fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=40)
+        fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=60)
         if fallback:
             last_gemini_sample = fallback[:6]
         return fallback
@@ -397,10 +397,10 @@ Strict Rules:
                 break
         collector_status = rotate_gemini_key()
 
-    fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=45)
+    fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=60)
     if fallback:
         last_gemini_sample = fallback[:6]
-        collector_status = "Лимит Gemini — работает локальный генератор"
+        collector_status = "Резервный генератор — без лимитов"
     return fallback
 
 
@@ -459,13 +459,13 @@ async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
             return False, "cooldown" if wait_sec else "no_client"
 
         try:
-            await asyncio.sleep(random.uniform(4.5, 8.0))
+            await asyncio.sleep(random.uniform(5.5, 9.0))
             res = await worker.client(CheckUsernameRequest(username=username))
             is_free = res is True
             worker.batch_checks += 1
             last_tg_res = f"w{worker.index}:{username}:{'free' if is_free else 'unavailable'}"
 
-            if worker.batch_checks >= 18:
+            if worker.batch_checks >= 16:
                 worker.batch_checks = 0
                 worker.cooldown_until = time.time() + 240
                 collector_status = f"Сессия #{worker.index} на отдыхе 4 мин..."
@@ -475,7 +475,7 @@ async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
             pause = e.seconds + 60
             worker.cooldown_until = time.time() + pause
             worker.batch_checks = 0
-            collector_status = f"FloodWait на сессии #{worker.index} ({pause}с) — переключаемся на другую..."
+            collector_status = f"FloodWait на сессии #{worker.index} ({pause}с) — переключаемся..."
             last_tg_res = f"w{worker.index}:flood:{e.seconds}s"
             continue
         except Exception as e:
@@ -610,47 +610,86 @@ async def search_usernames(params: SearchParams):
     if clean_kw and len(clean_kw) > target_len:
         return {"error": "Ключевое слово длиннее выбранной длины!", "usernames": []}
 
-    async with aiosqlite.connect(DB_PATH) as db:
-        if clean_kw:
-            query = "SELECT username FROM available_pool WHERE username LIKE ? AND length = ? LIMIT ?"
-            q_params = (f"%{clean_kw}%", target_len, limit)
-        else:
-            query = "SELECT username FROM available_pool WHERE length = ? LIMIT ?"
-            q_params = (target_len, limit)
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            if clean_kw:
+                query = "SELECT username FROM available_pool WHERE username LIKE ? AND length = ? LIMIT ?"
+                q_params = (f"%{clean_kw}%", target_len, limit)
+            else:
+                query = "SELECT username FROM available_pool WHERE length = ? LIMIT ?"
+                q_params = (target_len, limit)
 
-        async with db.execute(query, q_params) as cursor:
-            picked.extend([r[0] for r in await cursor.fetchall()])
+            async with db.execute(query, q_params) as cursor:
+                picked.extend([r[0] for r in await cursor.fetchall()])
 
-        if picked:
-            placeholders = ",".join("?" for _ in picked)
-            await db.execute(f"DELETE FROM available_pool WHERE username IN ({placeholders})", tuple(picked))
-            await db.commit()
+            if picked:
+                placeholders = ",".join("?" for _ in picked)
+                await db.execute(f"DELETE FROM available_pool WHERE username IN ({placeholders})", tuple(picked))
+                await db.commit()
+    except Exception as e:
+        return {
+            "usernames": picked,
+            "pool_remaining": 0,
+            "error": f"Сломалась работа с базой данных: {type(e).__name__}: {e}",
+        }
 
     if len(picked) < limit:
-        live_batch = await generate_batch_with_gemini(keyword=clean_kw, target_len=target_len)
-        raw_cands = [u for u in live_batch[:30] if u not in picked]
+        worker, wait_sec = get_best_worker()
+        if worker is None:
+            if wait_sec > 0:
+                msg = f"Все сессии MTProto на паузе или во FloodWait — подождите {wait_sec} сек."
+            elif not SESSION_LIST:
+                msg = "Не заданы сессии Telegram (SESSION_STRINGS) — проверять свободные ники нечем."
+            else:
+                msg = "Ни одна сессия MTProto не авторизована — перевыпустите SESSION_STRINGS."
+            return {
+                "usernames": picked,
+                "pool_remaining": await get_pool_size(),
+                "error": msg if not picked else f"{msg} Выдали то, что уже было в пуле ({len(picked)} шт.).",
+            }
+
+        try:
+            live_batch = await generate_batch_with_gemini(keyword=clean_kw, target_len=target_len)
+        except Exception as e:
+            return {
+                "usernames": picked,
+                "pool_remaining": await get_pool_size(),
+                "error": f"Сломалась генерация вариантов: {type(e).__name__}: {e}",
+            }
+
+        raw_cands = [u for u in live_batch[:40] if u not in picked]
         fresh_candidates = await filter_unknown_usernames(raw_cands)
 
         if fresh_candidates:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            async with httpx.AsyncClient(follow_redirects=True, headers=headers) as http_client:
-                web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_candidates))
+            try:
+                async with httpx.AsyncClient(follow_redirects=True, headers=headers) as http_client:
+                    web_results = await asyncio.gather(*(check_stage1_http(http_client, u) for u in fresh_candidates))
 
-                web_free_list = []
-                for u, (is_web_free, web_reason) in zip(fresh_candidates, web_results):
-                    if not is_web_free:
-                        await save_checked_result(u, False, web_reason)
-                    else:
-                        web_free_list.append(u)
+                    web_free_list = []
+                    for u, (is_web_free, web_reason) in zip(fresh_candidates, web_results):
+                        if not is_web_free:
+                            await save_checked_result(u, False, web_reason)
+                        else:
+                            web_free_list.append(u)
 
-                worker, wait_sec = get_best_worker()
-                if worker is not None:
                     mtproto_checked = 0
                     for u in web_free_list:
-                        if len(picked) >= limit or mtproto_checked >= 6:
+                        if len(picked) >= limit or mtproto_checked >= 8:
                             break
-                        cur_worker, _ = get_best_worker()
+                        cur_worker, cur_wait = get_best_worker()
                         if cur_worker is None:
+                            if not picked:
+                                wait_msg = (
+                                    f"Сессия ушла в паузу/FloodWait во время проверки — подождите {cur_wait} сек."
+                                    if cur_wait > 0
+                                    else "Сессия MTProto недоступна во время проверки."
+                                )
+                                return {
+                                    "usernames": picked,
+                                    "pool_remaining": await get_pool_size(),
+                                    "error": wait_msg,
+                                }
                             break
                         mtproto_checked += 1
                         is_free, status_label = await check_stage2_mtproto(u)
@@ -658,15 +697,27 @@ async def search_usernames(params: SearchParams):
                             await save_checked_result(u, is_free, status_label, f"{target_len}_char")
                         if is_free:
                             picked.append(u)
-                else:
-                    for u in web_free_list:
-                        if len(picked) >= limit:
-                            break
-                        picked.append(u)
+            except Exception as e:
+                return {
+                    "usernames": picked,
+                    "pool_remaining": await get_pool_size(),
+                    "error": f"Сбой при проверке ников: {type(e).__name__}: {e}",
+                }
+
+    pool_left = await get_pool_size()
+    if not picked:
+        return {
+            "usernames": [],
+            "pool_remaining": pool_left,
+            "error": (
+                "Подходящих свободных ников сейчас не нашлось — сгенерированные варианты заняты, "
+                "недоступны или на Fragment. Попробуйте другую длину, ключевое слово или повторите запрос."
+            ),
+        }
 
     return {
         "usernames": picked,
-        "pool_remaining": await get_pool_size(),
+        "pool_remaining": pool_left,
     }
 
 
