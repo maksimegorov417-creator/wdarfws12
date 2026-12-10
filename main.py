@@ -36,6 +36,8 @@ bg_task: asyncio.Task | None = None
 collector_status: str = "Инициализация..."
 mtproto_cooldown_until: float = 0.0
 mtproto_checks_batch: int = 0
+web_passed_count: int = 0
+last_tg_res: str = "ожидание"
 
 class SearchParams(BaseModel):
     keyword: str = ""
@@ -57,7 +59,6 @@ def rotate_gemini_key() -> str:
         current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
         return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
     return "Лимит ключа Gemini (пауза генерации)"
-
 def passes_local_quality_filter(username: str, keyword: str = "", target_len: int = 0) -> bool:
     if not re.match(r"^[a-z][a-z0-9]{4,7}$", username):
         return False
@@ -92,6 +93,7 @@ def passes_local_quality_filter(username: str, keyword: str = "", target_len: in
         return False
 
     return True
+
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -164,7 +166,6 @@ async def save_checked_result(username: str, is_free: bool, status_label: str, c
                 (username, len(username), category),
             )
         await db.commit()
-
 async def generate_batch_with_gemini(keyword: str = "", target_len: int = 6) -> list[str]:
     global collector_status
     if not GEMINI_CLIENTS:
@@ -239,22 +240,18 @@ Strict Market Rules:
 
     return []
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
-    """Этап 1: Быстрая отсечка занятых аккаунтов (t.me) и лотов (fragment.com)."""
     try:
         s = chr(47)
         tg_url = "https:" + s + s + "t.me" + s + username
         tg_resp = await http_client.get(tg_url, timeout=4.5)
-        html_tg = tg_resp.text
-        if 'class="tgme_page_extra"' in html_tg or "Send Message" in html_tg:
-
+        if 'class="tgme_page_extra"' in tg_resp.text:
             return False
 
         try:
             frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
             frag_resp = await http_client.get(frag_url, timeout=4.0)
             if frag_resp.status_code == 200:
-                html_frag = frag_resp.text
-                if any(marker in html_frag for marker in ("On auction", "Place a bid", "For sale", "Sold")):
+                if any(marker in frag_resp.text for marker in ("On auction", "Place a bid", "For sale", "Sold")):
                     return False
         except Exception:
             pass
@@ -264,19 +261,22 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         return False
 
 async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
-    global tg_client, mtproto_cooldown_until, mtproto_checks_batch, collector_status
+    global tg_client, mtproto_cooldown_until, mtproto_checks_batch, collector_status, last_tg_res
 
     if not tg_client or not tg_client.is_connected():
+        last_tg_res = "no_client"
         return False, "no_client"
 
     now = time.time()
     if now < mtproto_cooldown_until:
+        last_tg_res = "cooldown"
         return False, "cooldown"
 
     try:
         await asyncio.sleep(random.uniform(10.0, 15.0))
         res = await tg_client(CheckUsernameRequest(username=username))
         mtproto_checks_batch += 1
+        last_tg_res = f"{username}:{'free' if res else 'reserved'}"
 
         if mtproto_checks_batch >= 18:
             mtproto_checks_batch = 0
@@ -288,12 +288,14 @@ async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
         wait_sec = e.seconds + 30
         mtproto_cooldown_until = time.time() + wait_sec
         collector_status = f"FloodWait: пауза {wait_sec} сек..."
+        last_tg_res = f"flood_wait:{e.seconds}s"
         return False, "flood_wait"
-    except Exception:
+    except Exception as e:
+        last_tg_res = f"err:{type(e).__name__}"
         return False, "mtproto_err"
 
 async def background_collector():
-    global tg_client, collector_status
+    global tg_client, collector_status, web_passed_count
     await asyncio.sleep(2)
 
     if not SESSION_STRING:
@@ -359,6 +361,7 @@ async def background_collector():
                         await asyncio.sleep(0.3)
                         continue
 
+                    web_passed_count += 1
                     is_free, status_label = await check_stage2_mtproto(username)
                     if status_label in ("cooldown", "flood_wait", "no_client"):
                         break
@@ -396,6 +399,8 @@ async def health():
         "gemini_keys_loaded": len(GEMINI_CLIENTS),
         "pool_size": await get_pool_size(),
         "total_checked": await get_checked_count(),
+        "web_passed": web_passed_count,
+        "last_tg_res": last_tg_res,
     }
 
 @app.post("/api/search")
