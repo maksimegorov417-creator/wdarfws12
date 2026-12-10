@@ -4,3 +4,5 @@ telethon
 google-genai
 aiosqlite
 pydantic
+httpx
+
