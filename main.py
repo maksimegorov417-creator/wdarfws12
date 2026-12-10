@@ -251,14 +251,17 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         html_tg = tg_resp.text
 
         has_photo = 'class="tgme_page_photo_image"' in html_tg
-        has_desc = 'class="tgme_page_description"' in html_tg
+        desc_match = re.search(r'class="tgme_page_description"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
+        desc_text = re.sub(r"<[^>]+>", "", desc_match.group(1)).strip() if desc_match else ""
+        has_desc = len(desc_text) > 0
         extra_match = re.search(r'class="tgme_page_extra"[^>]*>(.*?)</div>', html_tg, re.DOTALL)
         extra_text = extra_match.group(1).strip().lower() if extra_match else ""
 
-        last_http_debug = f"@{username}|st:{tg_resp.status_code}|len:{len(html_tg)}|ph:{has_photo}|ds:{has_desc}|ex:{extra_text[:30]}"
+        last_http_debug = f"@{username}|st:{tg_resp.status_code}|ph:{has_photo}|ds:{has_desc}|ex:{extra_text[:25]}"
 
         if has_photo or has_desc:
             return False
+
 
         if extra_text and any(w in extra_text for w in ("subscriber", "member", "online", "recently", "bot", "month", "week", "seen")):
             return False
