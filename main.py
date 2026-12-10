@@ -21,7 +21,12 @@ from telethon.tl.functions.account import CheckUsernameRequest
 API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
 SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+
+# Можно указать 1 ключ или несколько через запятую: key1,key2,key3
+RAW_GEMINI_KEYS = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_KEYS = [k.strip() for k in RAW_GEMINI_KEYS.split(",") if k.strip()]
+GEMINI_CLIENTS = [genai.Client(api_key=k) for k in GEMINI_KEYS]
+current_key_idx = 0
 
 DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 3000
@@ -36,7 +41,6 @@ THEMES = [
     "Alpha communities, insider media, digital labs, creative agency brand names",
 ]
 
-gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 tg_client: TelegramClient | None = None
 bg_task: asyncio.Task | None = None
 collector_status: str = "Инициализация..."
@@ -47,6 +51,42 @@ class SearchParams(BaseModel):
     length: int = 6
     mode: str = "letters"
     count: int = 8
+
+def get_active_gemini() -> genai.Client | None:
+    if not GEMINI_CLIENTS:
+        return None
+    return GEMINI_CLIENTS[current_key_idx % len(GEMINI_CLIENTS)]
+
+def rotate_gemini_key() -> str:
+    global current_key_idx
+    if len(GEMINI_CLIENTS) > 1:
+        current_key_idx = (current_key_idx + 1) % len(GEMINI_CLIENTS)
+        return f"Переключили на ключ {current_key_idx + 1}/{len(GEMINI_CLIENTS)}"
+    return "Лимит единственного ключа (резервный режим)"
+
+def fallback_smart_generator(keyword: str, target_len: int) -> list[str]:
+    """Резервный генератор на чистом Python, если все ключи Gemini временно в лимите."""
+    syllables = ["ve", "ra", "zo", "ka", "li", "no", "xa", "mi", "tu", "ke", "sy", "lo", "da", "qi", "re", "vo", "ny", "fa"]
+    affixes = ["ton", "dex", "hub", "lab", "pro", "pay", "dao", "vox", "zen", "neo", "lux", "bit", "fox", "sky"]
+    out = set()
+    for _ in range(150):
+        if keyword:
+            rem = target_len - len(keyword)
+            if rem <= 0:
+                out.add(keyword[:target_len])
+                break
+            pad = "".join(random.choices(syllables, k=(rem // 2) + 2))[:rem]
+            cand = (keyword + pad) if random.choice([True, False]) else (pad + keyword)
+        else:
+            base = random.choice(affixes) if target_len >= 6 and random.random() < 0.5 else ""
+            rem = target_len - len(base)
+            pad = "".join(random.choices(syllables, k=(rem // 2) + 2))[:rem]
+            cand = (base + pad) if random.choice([True, False]) else (pad + base)
+        if len(cand) == target_len and cand.isalpha():
+            out.add(cand.lower())
+        if len(out) >= 40:
+            break
+    return list(out)
 
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
@@ -104,22 +144,22 @@ async def generate_batch_with_gemini(
     theme: str, keyword: str = "", length: int = 6, mode: str = "letters"
 ) -> list[str]:
     global collector_status
-    if not gemini_client:
-        collector_status = "Ошибка: не задан GEMINI_API_KEY"
-        return []
+    target_len = length if 5 <= length <= 12 else 6
+
+    if not GEMINI_CLIENTS:
+        return fallback_smart_generator(keyword, target_len)
 
     if keyword:
         kw_part = f"Every username MUST contain the exact substring '{keyword}' (at the start, middle, or end) blended smoothly with other letters."
     else:
         kw_part = "Invent fresh, original, pronounceable brand neologisms using uncommon consonant-vowel combinations (like 'zyphra', 'vexora', 'klypto', 'quorix', 'velqor', 'myracle'). Avoid common taken dictionary words."
 
-    target_len = length if 5 <= length <= 12 else 6
     len_part = f"STRICTLY {target_len} characters long (exact letter count = {target_len})."
-
-    if mode == "numbers":
-        mode_part = "Include 1 single digit (0-9) cleanly integrated, starting with a letter."
-    else:
-        mode_part = "STRICTLY lowercase English letters ONLY (a-z). ZERO digits (0-9) and ZERO underscores."
+    mode_part = (
+        "Include 1 single digit (0-9) cleanly integrated, starting with a letter."
+        if mode == "numbers"
+        else "STRICTLY lowercase English letters ONLY (a-z). ZERO digits (0-9) and ZERO underscores."
+    )
 
     prompt = f"""Generate 50 unique, sleek, memorable Telegram usernames.
 Theme: {theme}.
@@ -128,34 +168,43 @@ Style: {mode_part}
 Requirement: {kw_part}
 Rules: Must start with a letter a-z. Smooth pronunciation, high aesthetic value. Return ONLY a valid JSON array of strings."""
 
-    try:
-        response = await gemini_client.aio.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=1.08),
-        )
-        raw_list = json.loads(response.text)
-        cleaned = []
-        for item in raw_list:
-            if not isinstance(item, str):
+    # Пробуем по очереди доступные ключи Gemini при лимите 429
+    for _ in range(len(GEMINI_CLIENTS)):
+        client = get_active_gemini()
+        try:
+            response = await client.aio.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=1.08),
+            )
+            raw_list = json.loads(response.text)
+            cleaned = []
+            for item in raw_list:
+                if not isinstance(item, str):
+                    continue
+                u = item.lower().strip().lstrip("@")
+                if not is_valid_tg_format(u):
+                    continue
+                if keyword and keyword not in u:
+                    continue
+                if len(u) != target_len:
+                    continue
+                if mode == "letters" and any(c.isdigit() for c in u):
+                    continue
+                if mode == "numbers" and not any(c.isdigit() for c in u):
+                    continue
+                cleaned.append(u)
+            return list(dict.fromkeys(cleaned))
+        except Exception as e:
+            err_str = str(e)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "Quota" in err_str:
+                collector_status = rotate_gemini_key()
                 continue
-            u = item.lower().strip().lstrip("@")
-            if not is_valid_tg_format(u):
-                continue
-            if keyword and keyword not in u:
-                continue
-            if len(u) != target_len:
-                continue
-            if mode == "letters" and any(c.isdigit() for c in u):
-                continue
-            if mode == "numbers" and not any(c.isdigit() for c in u):
-                continue
-            cleaned.append(u)
-        return list(dict.fromkeys(cleaned))
-    except Exception as e:
-        collector_status = f"Ошибка Gemini: {e}"
-        return []
-async def rate_usernames_with_gemini(usernames: list[str]) -> list[dict]:
+            collector_status = f"Ошибка Gemini: {e}"
+            break
+
+    return fallback_smart_generator(keyword, target_len)
+
     if not gemini_client or not usernames:
         return [{"username": u, "score": 8} for u in usernames]
     prompt = f"""Rate these available Telegram usernames from 1 to 10 by brandability and clean look: {json.dumps(usernames)}. Return ONLY a JSON array of objects {{"username": str, "score": int}} sorted descending."""
