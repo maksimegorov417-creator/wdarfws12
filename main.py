@@ -239,6 +239,7 @@ Strict Market Rules:
 
     return []
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bool:
+    """Этап 1: Быстрая отсечка занятых аккаунтов (t.me) и лотов (fragment.com)."""
     try:
         s = chr(47)
         tg_url = "https:" + s + s + "t.me" + s + username
@@ -247,11 +248,15 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> bo
         if 'class="tgme_page_title"' in html_tg or 'class="tgme_page_extra"' in html_tg or "Send Message" in html_tg:
             return False
 
-        frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
-        frag_resp = await http_client.get(frag_url, timeout=4.5)
-        html_frag = frag_resp.text
-        if frag_resp.status_code != 200 or "Address unavailable" not in html_frag:
-            return False
+        try:
+            frag_url = "https:" + s + s + "fragment.com" + s + "username" + s + username
+            frag_resp = await http_client.get(frag_url, timeout=4.0)
+            if frag_resp.status_code == 200:
+                html_frag = frag_resp.text
+                if any(marker in html_frag for marker in ("On auction", "Place a bid", "For sale", "Sold")):
+                    return False
+        except Exception:
+            pass
 
         return True
     except Exception:
