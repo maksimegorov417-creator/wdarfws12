@@ -32,7 +32,7 @@ current_key_idx = 0
 
 DB_PATH = "usernames_pool.db"
 POOL_LIMIT = 15000
-GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
+GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite"]
 
 
 @dataclasses.dataclass
@@ -166,7 +166,7 @@ def generate_fallback_candidates(keyword: str = "", target_len: int = 6, amount:
         "lab", "hub", "box", "net", "app", "bot", "gem", "jet", "sky", "key",
         "fin", "cap", "nod", "saf", "grd", "flw", "cor", "lnk", "syn", "bas",
         "drp", "fnd", "bnk", "gat", "lom", "dox", "vel", "mir", "kae", "zol",
-        "dar", "riv", "kal", "tal", "lor", "mez", "nor", "val", "rel", "sol",
+        "dar", "riv", "kal", "tal", "lor", "mez", "nor", "val", "rel",
     ]
     roots4 = [
         "cash", "coin", "swap", "mint", "node", "safe", "grid", "flow", "core",
@@ -397,35 +397,11 @@ Strict Rules:
                 break
         collector_status = rotate_gemini_key()
 
-    # Если все ключи Gemini временно в лимите — не стоим на месте, генерируем локально
     fallback = generate_fallback_candidates(keyword=keyword, target_len=target_len, amount=45)
     if fallback:
         last_gemini_sample = fallback[:6]
         collector_status = "Лимит Gemini — работает локальный генератор"
     return fallback
-
-
-async def is_on_fragment_auction(http_client: httpx.AsyncClient, username: str) -> bool:
-    url = f"https://fragment.com/username/{username}"
-    try:
-        resp = await http_client.get(url, timeout=4.0)
-        if resp.status_code == 404:
-            return False
-        if resp.status_code != 200:
-            return False
-
-        html = resp.text.lower()
-        strict_lot_markers = (
-            "on auction",
-            "place bid",
-            "buy now",
-            "sold for",
-            "minimum bid",
-            "auction ends",
-        )
-        return any(m in html for m in strict_lot_markers)
-    except Exception:
-        return False
 
 
 async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tuple[bool, str]:
@@ -467,10 +443,6 @@ async def check_stage1_http(http_client: httpx.AsyncClient, username: str) -> tu
         ):
             return False, "taken_web"
 
-        if await is_on_fragment_auction(http_client, username):
-            last_http_debug = f"@{username}|fragment_lot"
-            return False, "fragment_lot"
-
         return True, "web_ok"
     except Exception as e:
         last_http_debug = f"@{username}|err:{type(e).__name__}"
@@ -505,7 +477,6 @@ async def check_stage2_mtproto(username: str) -> tuple[bool, str]:
             worker.batch_checks = 0
             collector_status = f"FloodWait на сессии #{worker.index} ({pause}с) — переключаемся на другую..."
             last_tg_res = f"w{worker.index}:flood:{e.seconds}s"
-            # Пробуем сразу следующую живую сессию в этом же вызове
             continue
         except Exception as e:
             last_tg_res = f"w{worker.index}:err:{type(e).__name__}"
@@ -688,7 +659,6 @@ async def search_usernames(params: SearchParams):
                         if is_free:
                             picked.append(u)
                 else:
-                    # Если все сессии в бане — отдаём веб-проверенные (не сохраняя в pool)
                     for u in web_free_list:
                         if len(picked) >= limit:
                             break
