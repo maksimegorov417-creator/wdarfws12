@@ -9,12 +9,12 @@
     <title>Username Finder — Поиск красивых юзов</title>
     <meta
       name="description"
-      content="Поиск красивых свободных юзернеймов для Telegram с настройкой тем и фона."
+      content="Поиск красивых свободных юзернеймов для Telegram с избранным, настройкой тем и фона."
     />
     <meta property="og:title" content="Username Finder — Поиск красивых юзов" />
     <meta
       property="og:description"
-      content="Поиск красивых свободных юзернеймов для Telegram с настройкой тем и фона."
+      content="Поиск красивых свободных юзернеймов для Telegram с избранным, настройкой тем и фона."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -190,13 +190,13 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        margin-bottom: 24px;
+        margin-bottom: 18px;
         animation: fadeSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
       }
 
       @media (min-width: 1024px) {
         .header {
-          margin-bottom: 32px;
+          margin-bottom: 22px;
         }
       }
 
@@ -284,6 +284,60 @@
 
       .icon-btn:active {
         transform: scale(0.92) rotate(-18deg);
+      }
+
+      /* Top Segmented Navigation (Search / Favorites) */
+      .nav-tabs-shell {
+        margin-bottom: 18px;
+      }
+
+      @media (min-width: 1024px) {
+        .nav-tabs-shell {
+          margin-bottom: 24px;
+        }
+      }
+
+      .nav-tabs-card {
+        padding: 6px !important;
+        border-radius: 20px !important;
+      }
+
+      .nav-tab {
+        gap: 8px;
+        padding: 8px 12px;
+      }
+
+      .fav-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 22px;
+        height: 20px;
+        padding: 0 6px;
+        border-radius: 9999px;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        background: var(--pill-bg);
+        border: 1px solid var(--pill-border);
+        color: var(--text-main);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background 0.2s ease;
+      }
+
+      .fav-badge.empty {
+        opacity: 0.52;
+      }
+
+      .fav-badge.bump {
+        transform: scale(1.18);
+      }
+
+      .view-pane {
+        display: block;
+      }
+
+      .view-pane[hidden] {
+        display: none;
       }
 
       /* Grid Layout */
@@ -675,23 +729,44 @@
         animation: shimmerSlide 1.4s ease-in-out infinite;
       }
 
-      /* Result Item */
+      /* Result Item & Favorites Card */
       .result-item {
         min-height: 60px;
         border-radius: 16px;
-        padding: 10px 16px;
+        padding: 10px 14px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
+        gap: 10px;
         opacity: 0;
         animation: resultReveal 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-        transition: transform 0.18s ease, filter 0.18s ease;
+        transition: transform 0.22s ease, filter 0.18s ease, opacity 0.22s ease, height 0.24s ease, margin 0.24s ease, padding 0.24s ease, border-width 0.24s ease;
+      }
+
+      @media (min-width: 640px) {
+        .result-item {
+          padding: 10px 16px;
+          gap: 12px;
+        }
       }
 
       .result-item:hover {
         transform: translateY(-1.5px);
         filter: brightness(1.08);
+      }
+
+      .result-item.removing {
+        opacity: 0 !important;
+        transform: translateX(18px) scale(0.96) !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+        margin-top: -5px !important;
+        margin-bottom: -5px !important;
+        border-width: 0 !important;
+        overflow: hidden !important;
+        pointer-events: none;
       }
 
       .uname {
@@ -702,9 +777,19 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        min-width: 0;
       }
 
-      .copy-btn {
+      .result-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .copy-btn,
+      .fav-btn,
+      .delete-btn {
         min-height: 40px;
         padding: 8px 14px;
         border-radius: 12px;
@@ -720,20 +805,107 @@
         gap: 6px;
         white-space: nowrap;
         flex-shrink: 0;
-        transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease;
+        transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease, color 0.2s ease, filter 0.18s ease;
       }
 
-      .copy-btn:hover {
+      .fav-btn {
+        min-width: 40px;
+        padding: 8px 10px;
+        color: var(--text-muted);
+      }
+
+      .copy-btn:hover,
+      .fav-btn:hover,
+      .delete-btn:hover {
         filter: brightness(1.2);
       }
 
-      .copy-btn:active {
+      .copy-btn:active,
+      .fav-btn:active,
+      .delete-btn:active {
         transform: scale(0.92);
       }
 
       .copy-btn.copied {
         background: var(--pill-bg);
         border-color: var(--pill-border);
+      }
+
+      .fav-btn.saved {
+        background: var(--pill-bg);
+        border-color: var(--pill-border);
+        color: var(--accent-color);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2), inset 0 1px 0 var(--specular-color);
+      }
+
+      .fav-card {
+        cursor: pointer;
+      }
+
+      .fav-card-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .fav-copy-hint {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        transition: color 0.2s ease;
+      }
+
+      .fav-card.copied-card .fav-copy-hint {
+        color: var(--accent-color);
+      }
+
+      .delete-btn {
+        padding: 8px 12px;
+        color: var(--text-muted);
+      }
+
+      .delete-btn:hover {
+        color: #fca5a5;
+        border-color: rgba(248, 113, 113, 0.38);
+        background: rgba(127, 29, 29, 0.26);
+        filter: none;
+      }
+
+      /* Toast Notification */
+      .toast-wrap {
+        position: fixed;
+        left: 50%;
+        bottom: max(20px, env(safe-area-inset-bottom, 20px));
+        transform: translateX(-50%);
+        z-index: 60;
+        pointer-events: none;
+        width: max-content;
+        max-width: calc(100vw - 32px);
+      }
+
+      .toast-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 11px 16px;
+        border-radius: 16px;
+        background: var(--card-bg);
+        backdrop-filter: blur(var(--surface-blur)) saturate(175%);
+        -webkit-backdrop-filter: blur(var(--surface-blur)) saturate(175%);
+        border: 1px solid var(--pill-border);
+        box-shadow: var(--card-shadow), inset 0 1px 0 var(--specular-color);
+        color: var(--text-main);
+        font-size: 13px;
+        font-weight: 600;
+        opacity: 0;
+        transform: translateY(14px) scale(0.95);
+        transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .toast-pill.visible {
+        opacity: 1;
+        transform: translateY(0) scale(1);
       }
 
       /* Settings Modal / Bottom Sheet */
@@ -1485,20 +1657,23 @@
           </div>
         </header>
 
-        <div class="main-grid">
-          <!-- Controls -->
-          <section class="controls-col">
-            <!-- Keyword -->
-            <div class="theme-card anim-card-1">
-              <div class="card-top">
-                <label class="card-label" for="keyword">Ключевое слово</label>
-                <span class="card-hint">необязательно</span>
-              </div>
-              <div class="theme-well input-wrap">
+        <!-- Top Segmented Switcher -->
+        <nav class="nav-tabs-shell anim-card-1" aria-label="Разделы">
+          <div class="theme-card nav-tabs-card">
+            <div class="theme-well segmented-track cols-2" id="mainNavTabs" role="tablist">
+              <div class="seg-indicator" id="mainNavIndicator"></div>
+              <button
+                type="button"
+                class="chip nav-tab active"
+                id="tabBtnSearch"
+                role="tab"
+                aria-selected="true"
+                aria-controls="searchView"
+                data-view="search"
+              >
                 <svg
-                  class="input-at"
-                  width="16"
-                  height="16"
+                  width="15"
+                  height="15"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -1507,67 +1682,54 @@
                   stroke-linejoin="round"
                   aria-hidden="true"
                 >
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
                 </svg>
-                <input
-                  type="text"
-                  id="keyword"
-                  class="keyword-input"
-                  placeholder="Например: fox, win, lux..."
-                  maxlength="10"
-                  autocomplete="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                />
-                <button
-                  type="button"
-                  class="clear-btn"
-                  id="clearKeywordBtn"
-                  aria-label="Очистить ключевое слово"
+                <span>Поиск</span>
+              </button>
+              <button
+                type="button"
+                class="chip nav-tab"
+                id="tabBtnFavorites"
+                role="tab"
+                aria-selected="false"
+                aria-controls="favoritesView"
+                data-view="favorites"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
                 >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
-                </button>
-              </div>
+                  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+                </svg>
+                <span>Избранное</span>
+                <span class="fav-badge font-mono-handle empty" id="favCountBadge">0</span>
+              </button>
             </div>
+          </div>
+        </nav>
 
-            <!-- Length -->
-            <div class="theme-card anim-card-2">
-              <div class="card-top">
-                <span class="card-label">Длина юзернейма</span>
-                <span class="card-hint font-mono-handle" id="lenReadout">6 симв.</span>
-              </div>
-              <div class="theme-well segmented-track cols-6" id="lenChips" role="radiogroup" aria-label="Длина юзернейма">
-                <div class="seg-indicator" id="lenIndicator"></div>
-                <button type="button" class="chip font-mono-handle" onclick="setLen(5, this)">5</button>
-                <button type="button" class="chip font-mono-handle active" onclick="setLen(6, this)">6</button>
-                <button type="button" class="chip font-mono-handle" onclick="setLen(7, this)">7</button>
-                <button type="button" class="chip font-mono-handle" onclick="setLen(8, this)">8</button>
-                <button type="button" class="chip font-mono-handle" onclick="setLen(9, this)">9</button>
-                <button type="button" class="chip font-mono-handle" onclick="setLen(10, this)">10</button>
-              </div>
-            </div>
-
-        
-
-            <!-- Search Action CTA -->
-            <div class="anim-card-4">
-              <button type="button" class="search-btn" id="searchBtn" onclick="startSearch()">
-                <span class="cta-sheen" aria-hidden="true"></span>
-                <span class="cta-content" id="searchBtnContent">
+        <!-- Search View -->
+        <div id="searchView" class="view-pane" role="tabpanel" aria-labelledby="tabBtnSearch">
+          <div class="main-grid">
+            <!-- Controls -->
+            <section class="controls-col">
+              <!-- Keyword -->
+              <div class="theme-card anim-card-1">
+                <div class="card-top">
+                  <label class="card-label" for="keyword">Ключевое слово</label>
+                  <span class="card-hint">необязательно</span>
+                </div>
+                <div class="theme-well input-wrap">
                   <svg
+                    class="input-at"
                     width="16"
                     height="16"
                     viewBox="0 0 24 24"
@@ -1576,57 +1738,160 @@
                     stroke-width="2"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    style="color: var(--accent-color)"
+                    aria-hidden="true"
                   >
-                    <circle cx="11" cy="11" r="8" />
-                    <path d="m21 21-4.3-4.3" />
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
                   </svg>
-                  <span>Найти свободные ники</span>
-                </span>
-              </button>
-            </div>
-          </section>
+                  <input
+                    type="text"
+                    id="keyword"
+                    class="keyword-input"
+                    placeholder="Например: fox, win, lux..."
+                    maxlength="10"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                  <button
+                    type="button"
+                    class="clear-btn"
+                    id="clearKeywordBtn"
+                    aria-label="Очистить ключевое слово"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M18 6 6 18" />
+                      <path d="m6 6 12 12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
 
-          <!-- Results -->
+              <!-- Length -->
+              <div class="theme-card anim-card-2">
+                <div class="card-top">
+                  <span class="card-label">Длина юзернейма</span>
+                  <span class="card-hint font-mono-handle" id="lenReadout">6 симв.</span>
+                </div>
+                <div class="theme-well segmented-track cols-6" id="lenChips" role="radiogroup" aria-label="Длина юзернейма">
+                  <div class="seg-indicator" id="lenIndicator"></div>
+                  <button type="button" class="chip font-mono-handle" onclick="setLen(5, this)">5</button>
+                  <button type="button" class="chip font-mono-handle active" onclick="setLen(6, this)">6</button>
+                  <button type="button" class="chip font-mono-handle" onclick="setLen(7, this)">7</button>
+                  <button type="button" class="chip font-mono-handle" onclick="setLen(8, this)">8</button>
+                  <button type="button" class="chip font-mono-handle" onclick="setLen(9, this)">9</button>
+                  <button type="button" class="chip font-mono-handle" onclick="setLen(10, this)">10</button>
+                </div>
+              </div>
+
+              <!-- Search Action CTA -->
+              <div class="anim-card-4">
+                <button type="button" class="search-btn" id="searchBtn" onclick="startSearch()">
+                  <span class="cta-sheen" aria-hidden="true"></span>
+                  <span class="cta-content" id="searchBtnContent">
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="color: var(--accent-color)"
+                    >
+                      <circle cx="11" cy="11" r="8" />
+                      <path d="m21 21-4.3-4.3" />
+                    </svg>
+                    <span>Найти свободные ники</span>
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            <!-- Results -->
+            <section class="theme-card anim-results">
+              <div class="results-header">
+                <div id="status" class="status">Нажмите кнопку, чтобы подобрать ники</div>
+                <span id="resultsCount" class="results-count font-mono-handle"></span>
+              </div>
+
+              <div id="results" class="results-list">
+                <div class="theme-well empty-state">
+                  <div class="theme-card empty-icon-box">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <line x1="21" x2="14" y1="4" y2="4" />
+                      <line x1="10" x2="3" y1="4" y2="4" />
+                      <line x1="21" x2="12" y1="12" y2="12" />
+                      <line x1="8" x2="3" y1="12" y2="12" />
+                      <line x1="21" x2="16" y1="20" y2="20" />
+                      <line x1="12" x2="3" y1="20" y2="20" />
+                      <line x1="14" x2="14" y1="2" y2="6" />
+                      <line x1="8" x2="8" y1="10" y2="14" />
+                      <line x1="16" x2="16" y1="18" y2="22" />
+                    </svg>
+                  </div>
+                  <p class="empty-title">Готово к поиску</p>
+                  <p class="empty-desc">
+                    Выберите длину, и при желании добавьте ключевое слово — свободные юзернеймы появятся здесь
+                  </p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- Favorites View -->
+        <div id="favoritesView" class="view-pane" role="tabpanel" aria-labelledby="tabBtnFavorites" hidden>
           <section class="theme-card anim-results">
             <div class="results-header">
-              <div id="status" class="status">Нажмите кнопку, чтобы подобрать ники</div>
-              <span id="resultsCount" class="results-count font-mono-handle"></span>
+              <div id="favoritesStatus" class="status">Сохранённые юзернеймы</div>
+              <span id="favoritesCount" class="results-count font-mono-handle"></span>
             </div>
 
-            <div id="results" class="results-list">
-              <div class="theme-well empty-state">
-                <div class="theme-card empty-icon-box">
-                  <svg
-                    width="20"
-                    height="20"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <line x1="21" x2="14" y1="4" y2="4" />
-                    <line x1="10" x2="3" y1="4" y2="4" />
-                    <line x1="21" x2="12" y1="12" y2="12" />
-                    <line x1="8" x2="3" y1="12" y2="12" />
-                    <line x1="21" x2="16" y1="20" y2="20" />
-                    <line x1="12" x2="3" y1="20" y2="20" />
-                    <line x1="14" x2="14" y1="2" y2="6" />
-                    <line x1="8" x2="8" y1="10" y2="14" />
-                    <line x1="16" x2="16" y1="18" y2="22" />
-                  </svg>
-                </div>
-                <p class="empty-title">Готово к поиску</p>
-                <p class="empty-desc">
-                  Выберите длину, и при желании добавьте ключевое слово — свободные юзернеймы появятся здесь
-                </p>
-              </div>
-            </div>
+            <div id="favoritesList" class="results-list"></div>
           </section>
         </div>
       </main>
+    </div>
+
+    <!-- Toast Notification -->
+    <div class="toast-wrap" aria-live="polite" aria-atomic="true">
+      <div class="toast-pill" id="toastPill">
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          style="color: var(--accent-color); flex-shrink: 0"
+          aria-hidden="true"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        <span id="toastText">Добавлено в избранное</span>
+      </div>
     </div>
 
     <!-- Settings Bottom Sheet / Modal -->
@@ -1815,6 +2080,7 @@
       let selectedLen = 6;
       let selectedMode = 'letters';
       let isSearching = false;
+      let activeView = 'search';
 
       function haptic(style = 'light') {
         if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred(style);
@@ -1872,16 +2138,17 @@
         updatePreviewHandle();
       }
 
-      function renderSkeletons() {
-        const results = document.getElementById('results');
-        results.innerHTML = '';
-        for (let i = 0; i < 5; i++) {
+      function renderSkeletons(targetId = 'results', count = 5) {
+        const container = document.getElementById(targetId);
+        if (!container) return;
+        container.innerHTML = '';
+        for (let i = 0; i < count; i++) {
           const item = document.createElement('div');
           item.className = 'theme-well skeleton-item';
           item.style.animationDelay = i * 0.04 + 's';
           item.innerHTML =
             '<div class="skeleton-bar-l"></div><div class="skeleton-bar-r"></div><div class="skeleton-shimmer"></div>';
-          results.appendChild(item);
+          container.appendChild(item);
         }
       }
 
@@ -1898,6 +2165,346 @@
         }
       }
 
+      /* =========================================================
+       * 1b. Favorites System (/api/favorites + localStorage fallback)
+       * ========================================================= */
+      const FAVORITES_STORAGE_KEY = 'username_finder_favorites_v1';
+      let toastTimer = null;
+
+      function normalizeUsername(name) {
+        return String(name || '').trim().replace(/^@+/, '');
+      }
+
+      function loadFavoritesFromStorage() {
+        try {
+          const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) return [];
+          const seen = new Set();
+          return parsed
+            .map(normalizeUsername)
+            .filter((u) => {
+              if (!u) return false;
+              const key = u.toLowerCase();
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+        } catch {
+          return [];
+        }
+      }
+
+      function saveFavoritesToStorage(list) {
+        try {
+          window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(list));
+        } catch {
+          // Ignore restricted WebView storage errors
+        }
+      }
+
+      let favoritesList = loadFavoritesFromStorage();
+
+      function isFavorite(username) {
+        const key = normalizeUsername(username).toLowerCase();
+        return favoritesList.some((item) => item.toLowerCase() === key);
+      }
+
+      function showToast(message) {
+        const pill = document.getElementById('toastPill');
+        const textEl = document.getElementById('toastText');
+        if (!pill || !textEl) return;
+        textEl.textContent = message;
+        pill.classList.add('visible');
+        if (toastTimer) window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => {
+          pill.classList.remove('visible');
+        }, 2200);
+      }
+
+      function updateFavoritesBadge(animate = false) {
+        const badge = document.getElementById('favCountBadge');
+        const countHeader = document.getElementById('favoritesCount');
+        const count = favoritesList.length;
+
+        if (badge) {
+          badge.textContent = String(count);
+          badge.classList.toggle('empty', count === 0);
+          if (animate) {
+            badge.classList.remove('bump');
+            void badge.offsetWidth;
+            badge.classList.add('bump');
+            window.setTimeout(() => badge.classList.remove('bump'), 260);
+          }
+        }
+
+        if (countHeader) {
+          countHeader.textContent = count ? count + ' шт.' : '';
+        }
+      }
+
+      function bookmarkSvg(filled) {
+        return filled
+          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>'
+          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>';
+      }
+
+      function updateFavoriteButtonVisual(btn, saved) {
+        btn.classList.toggle('saved', saved);
+        btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+        btn.setAttribute('aria-label', saved ? 'Убрать из избранного' : 'Добавить в избранное');
+        btn.title = saved ? 'В избранном' : 'В избранное';
+        btn.innerHTML = bookmarkSvg(saved);
+      }
+
+      function syncSearchFavoriteButtons() {
+        document.querySelectorAll('#results .fav-btn[data-username]').forEach((btn) => {
+          const uname = btn.dataset.username;
+          updateFavoriteButtonVisual(btn, isFavorite(uname));
+        });
+      }
+
+      async function addToFavorites(username, btn) {
+        const clean = normalizeUsername(username);
+        if (!clean) return;
+
+        if (isFavorite(clean)) {
+          await deleteFavorite(clean, null, btn);
+          return;
+        }
+
+        favoritesList = [clean, ...favoritesList];
+        saveFavoritesToStorage(favoritesList);
+        if (btn) updateFavoriteButtonVisual(btn, true);
+        syncSearchFavoriteButtons();
+        updateFavoritesBadge(true);
+        if (activeView === 'favorites') renderFavoritesList();
+
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+        else haptic('light');
+        showToast('Добавлено в избранное');
+
+        try {
+          const res = await fetch('/api/favorites', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: clean }),
+          });
+          if (res.ok) {
+            const contentType = res.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const data = await res.json();
+              if (data && Array.isArray(data.favorites)) {
+                favoritesList = data.favorites.map(normalizeUsername).filter(Boolean);
+                saveFavoritesToStorage(favoritesList);
+                updateFavoritesBadge(false);
+                syncSearchFavoriteButtons();
+                if (activeView === 'favorites') renderFavoritesList();
+              }
+            }
+          }
+        } catch {
+          // Preview / offline fallback already persisted in localStorage
+        }
+      }
+
+      async function deleteFavorite(username, cardEl, triggerBtn) {
+        const clean = normalizeUsername(username);
+        if (!clean) return;
+        const key = clean.toLowerCase();
+
+        haptic('light');
+        favoritesList = favoritesList.filter((item) => item.toLowerCase() !== key);
+        saveFavoritesToStorage(favoritesList);
+        updateFavoritesBadge(true);
+        syncSearchFavoriteButtons();
+        if (triggerBtn) updateFavoriteButtonVisual(triggerBtn, false);
+
+        if (cardEl) {
+          cardEl.style.height = cardEl.offsetHeight + 'px';
+          void cardEl.offsetHeight;
+          cardEl.classList.add('removing');
+          window.setTimeout(() => {
+            if (cardEl.parentNode) cardEl.remove();
+            if (favoritesList.length === 0) {
+              renderFavoritesList();
+            }
+          }, 240);
+        }
+
+        showToast('Удалено из избранного');
+
+        try {
+          const res = await fetch('/api/favorites/' + encodeURIComponent(clean), {
+            method: 'DELETE',
+          });
+          if (res.ok) {
+            const contentType = res.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const data = await res.json();
+              if (data && Array.isArray(data.favorites)) {
+                favoritesList = data.favorites.map(normalizeUsername).filter(Boolean);
+                saveFavoritesToStorage(favoritesList);
+                updateFavoritesBadge(false);
+                syncSearchFavoriteButtons();
+              }
+            }
+          }
+        } catch {
+          // Preview / offline fallback already updated in localStorage
+        }
+      }
+
+      function renderFavoritesList() {
+        const listEl = document.getElementById('favoritesList');
+        const statusEl = document.getElementById('favoritesStatus');
+        if (!listEl) return;
+
+        listEl.innerHTML = '';
+        updateFavoritesBadge(false);
+
+        if (!favoritesList.length) {
+          if (statusEl) statusEl.textContent = 'Список избранного пуст';
+          const empty = document.createElement('div');
+          empty.className = 'theme-well empty-state';
+          empty.innerHTML =
+            '<div class="theme-card empty-icon-box">' +
+            bookmarkSvg(false) +
+            '</div>' +
+            '<p class="empty-title">Пока нет избранных ников</p>' +
+            '<p class="empty-desc">Нажмите на значок закладки рядом с любым найденным юзернеймом, чтобы сохранить его здесь</p>';
+          listEl.appendChild(empty);
+          return;
+        }
+
+        if (statusEl) statusEl.textContent = 'Нажмите на карточку, чтобы скопировать';
+
+        favoritesList.forEach((u, idx) => {
+          const card = document.createElement('div');
+          card.className = 'theme-well result-item fav-card';
+          card.style.animationDelay = idx * 0.045 + 's';
+          card.setAttribute('role', 'button');
+          card.setAttribute('tabindex', '0');
+          card.setAttribute('aria-label', 'Скопировать @' + u);
+
+          const info = document.createElement('div');
+          info.className = 'fav-card-info';
+
+          const span = document.createElement('span');
+          span.className = 'uname font-mono-handle';
+          span.textContent = '@' + u;
+
+          const hint = document.createElement('span');
+          hint.className = 'fav-copy-hint';
+          hint.textContent = 'Нажмите, чтобы скопировать';
+
+          info.appendChild(span);
+          info.appendChild(hint);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'delete-btn';
+          delBtn.setAttribute('aria-label', 'Удалить @' + u + ' из избранного');
+          delBtn.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>' +
+            '<span>Удалить</span>';
+
+          delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            deleteFavorite(u, card);
+          });
+
+          const copyFavCard = () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText('@' + u).catch(() => {});
+            }
+            if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+            else haptic('light');
+            card.classList.add('copied-card');
+            hint.textContent = 'Скопировано @' + u;
+            showToast('Скопировано @' + u);
+            window.setTimeout(() => {
+              card.classList.remove('copied-card');
+              hint.textContent = 'Нажмите, чтобы скопировать';
+            }, 1500);
+          };
+
+          card.addEventListener('click', copyFavCard);
+          card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              copyFavCard();
+            }
+          });
+
+          card.appendChild(info);
+          card.appendChild(delBtn);
+          listEl.appendChild(card);
+        });
+      }
+
+      async function fetchFavorites(showLoadingSkeleton = false) {
+        const statusEl = document.getElementById('favoritesStatus');
+        if (showLoadingSkeleton && !favoritesList.length) {
+          if (statusEl) statusEl.textContent = 'Загружаем избранное...';
+          renderSkeletons('favoritesList', 4);
+        } else if (showLoadingSkeleton) {
+          renderFavoritesList();
+        }
+
+        try {
+          const res = await fetch('/api/favorites', {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const contentType = res.headers.get('content-type') || '';
+          if (!contentType.includes('application/json')) throw new Error('Invalid JSON response');
+          const data = await res.json();
+          if (data && Array.isArray(data.favorites)) {
+            favoritesList = data.favorites.map(normalizeUsername).filter(Boolean);
+            saveFavoritesToStorage(favoritesList);
+          }
+        } catch {
+          favoritesList = loadFavoritesFromStorage();
+        } finally {
+          updateFavoritesBadge(false);
+          syncSearchFavoriteButtons();
+          if (activeView === 'favorites') {
+            renderFavoritesList();
+          }
+        }
+      }
+
+      function switchMainView(view) {
+        if (view !== 'search' && view !== 'favorites') return;
+        haptic('light');
+        activeView = view;
+
+        const searchBtn = document.getElementById('tabBtnSearch');
+        const favBtn = document.getElementById('tabBtnFavorites');
+        const searchView = document.getElementById('searchView');
+        const favView = document.getElementById('favoritesView');
+
+        searchBtn.classList.toggle('active', view === 'search');
+        searchBtn.setAttribute('aria-selected', view === 'search' ? 'true' : 'false');
+        favBtn.classList.toggle('active', view === 'favorites');
+        favBtn.setAttribute('aria-selected', view === 'favorites' ? 'true' : 'false');
+
+        moveIndicator('mainNavTabs', 'mainNavIndicator');
+
+        if (view === 'search') {
+          favView.hidden = true;
+          searchView.hidden = false;
+          window.requestAnimationFrame(() => moveIndicator('lenChips', 'lenIndicator'));
+        } else {
+          searchView.hidden = true;
+          favView.hidden = false;
+          fetchFavorites(true);
+        }
+      }
+
       async function startSearch() {
         if (isSearching) return;
         haptic('medium');
@@ -1911,7 +2518,7 @@
         setSearchButtonLoading(true);
         status.innerText = 'Проверяем доступность...';
         resultsCount.textContent = '';
-        renderSkeletons();
+        renderSkeletons('results', 5);
 
         try {
           const res = await fetch('/api/search', {
@@ -1940,6 +2547,16 @@
               span.className = 'uname font-mono-handle';
               span.textContent = '@' + u;
 
+              const actions = document.createElement('div');
+              actions.className = 'result-actions';
+
+              const favBtn = document.createElement('button');
+              favBtn.type = 'button';
+              favBtn.className = 'fav-btn';
+              favBtn.dataset.username = normalizeUsername(u);
+              updateFavoriteButtonVisual(favBtn, isFavorite(u));
+              favBtn.addEventListener('click', () => addToFavorites(u, favBtn));
+
               const copyBtn = document.createElement('button');
               copyBtn.type = 'button';
               copyBtn.className = 'copy-btn';
@@ -1947,8 +2564,10 @@
                 '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Копировать</span>';
               copyBtn.addEventListener('click', () => copyText(u, copyBtn));
 
+              actions.appendChild(favBtn);
+              actions.appendChild(copyBtn);
               div.appendChild(span);
-              div.appendChild(copyBtn);
+              div.appendChild(actions);
               results.appendChild(div);
             });
           }
@@ -2624,6 +3243,10 @@
           updatePreviewHandle();
         });
 
+        // Main View Tabs (Поиск / Избранное)
+        document.getElementById('tabBtnSearch').addEventListener('click', () => switchMainView('search'));
+        document.getElementById('tabBtnFavorites').addEventListener('click', () => switchMainView('favorites'));
+
         // Settings open/close
         const overlay = document.getElementById('settingsOverlay');
         const openBtn = document.getElementById('openSettingsBtn');
@@ -2723,13 +3346,16 @@
         // Initial Render & Layout Indicators
         applyAppearance();
         updatePreviewHandle();
+        updateFavoritesBadge(false);
+        fetchFavorites(false);
+
         window.requestAnimationFrame(() => {
+          moveIndicator('mainNavTabs', 'mainNavIndicator');
           moveIndicator('lenChips', 'lenIndicator');
-         // moveIndicator('modeChips', 'modeIndicator');
         });
         window.addEventListener('resize', () => {
+          moveIndicator('mainNavTabs', 'mainNavIndicator');
           moveIndicator('lenChips', 'lenIndicator');
-         // moveIndicator('modeChips', 'modeIndicator');
           moveIndicator('sheetTabs', 'sheetTabIndicator');
         });
       });
