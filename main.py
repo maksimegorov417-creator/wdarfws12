@@ -440,6 +440,7 @@ async def health():
 
 @app.post("/api/search")
 async def search_usernames(params: SearchParams):
+        global mtproto_cooldown_until
     clean_kw = params.keyword.lower().strip().lstrip("@")
     limit = max(1, min(params.count, 20))
     target_len = min(max(params.length, 5), 8)
