@@ -274,7 +274,8 @@ async def index():
         return FileResponse("index.html")
     return {"status": "ok", "pool_size": await get_pool_size()}
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
+
 async def health():
     return {
         "status": "ok",
