@@ -2119,3 +2119,1006 @@
 
         haptic('light');
         favoritesList = favoritesList.filter((item) => item.toLowerCase() !== key);
+        saveFavoritesToStorage(favoritesList);
+        updateFavoritesBadge(true);
+        syncSearchFavoriteButtons();
+        if (triggerBtn) updateFavoriteButtonVisual(triggerBtn, false);
+
+        if (cardEl) {
+          cardEl.style.height = cardEl.offsetHeight + 'px';
+          void cardEl.offsetHeight;
+          cardEl.classList.add('removing');
+          window.setTimeout(() => {
+            if (cardEl.parentNode) cardEl.remove();
+            if (favoritesList.length === 0) {
+              renderFavoritesList();
+            }
+          }, 240);
+        }
+
+        showToast('Удалено из избранного');
+
+        try {
+          const res = await fetch('/api/favorites/' + encodeURIComponent(clean), {
+            method: 'DELETE',
+          });
+          if (res.ok) {
+            const contentType = res.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const data = await res.json();
+              if (data && Array.isArray(data.favorites)) {
+                favoritesList = data.favorites.map(normalizeUsername).filter(Boolean);
+                saveFavoritesToStorage(favoritesList);
+                updateFavoritesBadge(false);
+                syncSearchFavoriteButtons();
+              }
+            }
+          }
+        } catch {}
+      }
+
+      function renderFavoritesList() {
+        const listEl = document.getElementById('favoritesList');
+        const statusEl = document.getElementById('favoritesStatus');
+        if (!listEl) return;
+
+        listEl.innerHTML = '';
+        updateFavoritesBadge(false);
+
+        if (!favoritesList.length) {
+          if (statusEl) statusEl.textContent = 'Список избранного пуст';
+          const empty = document.createElement('div');
+          empty.className = 'theme-well empty-state';
+          empty.innerHTML =
+            '<div class="theme-card empty-icon-box">' +
+            bookmarkSvg(false) +
+            '</div>' +
+            '<p class="empty-title">Пока нет избранных ников</p>' +
+            '<p class="empty-desc">Нажмите на значок закладки рядом с любым найденным юзернеймом, чтобы сохранить его здесь</p>';
+          listEl.appendChild(empty);
+          return;
+        }
+
+        if (statusEl) statusEl.textContent = 'Нажмите на карточку, чтобы скопировать';
+
+        favoritesList.forEach((u, idx) => {
+          const card = document.createElement('div');
+          card.className = 'theme-well result-item fav-card';
+          card.style.animationDelay = idx * 0.045 + 's';
+          card.setAttribute('role', 'button');
+          card.setAttribute('tabindex', '0');
+          card.setAttribute('aria-label', 'Скопировать @' + u);
+
+          const info = document.createElement('div');
+          info.className = 'fav-card-info';
+
+          const span = document.createElement('span');
+          span.className = 'uname font-mono-handle';
+          span.textContent = '@' + u;
+
+          const hint = document.createElement('span');
+          hint.className = 'fav-copy-hint';
+          hint.textContent = 'Нажмите, чтобы скопировать';
+
+          info.appendChild(span);
+          info.appendChild(hint);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'delete-btn';
+          delBtn.setAttribute('aria-label', 'Удалить @' + u + ' из избранного');
+          delBtn.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>' +
+            '<span>Удалить</span>';
+
+          delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            deleteFavorite(u, card);
+          });
+
+          const copyFavCard = () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText('@' + u).catch(() => {});
+            }
+            if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+            else haptic('light');
+            card.classList.add('copied-card');
+            hint.textContent = 'Скопировано @' + u;
+            showToast('Скопировано @' + u);
+            window.setTimeout(() => {
+              card.classList.remove('copied-card');
+              hint.textContent = 'Нажмите, чтобы скопировать';
+            }, 1500);
+          };
+
+          card.addEventListener('click', copyFavCard);
+          card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              copyFavCard();
+            }
+          });
+
+          card.appendChild(info);
+          card.appendChild(delBtn);
+          listEl.appendChild(card);
+        });
+      }
+
+      async function fetchFavorites(showLoadingSkeleton = false) {
+        const statusEl = document.getElementById('favoritesStatus');
+        if (showLoadingSkeleton && !favoritesList.length) {
+          if (statusEl) statusEl.textContent = 'Загружаем избранное...';
+          renderSkeletons('favoritesList', 4);
+        } else if (showLoadingSkeleton) {
+          renderFavoritesList();
+        }
+
+        try {
+          const res = await fetch('/api/favorites', {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const contentType = res.headers.get('content-type') || '';
+          if (!contentType.includes('application/json')) throw new Error('Invalid JSON response');
+          const data = await res.json();
+          if (data && Array.isArray(data.favorites)) {
+            favoritesList = data.favorites.map(normalizeUsername).filter(Boolean);
+            saveFavoritesToStorage(favoritesList);
+          }
+        } catch {
+          favoritesList = loadFavoritesFromStorage();
+        } finally {
+          updateFavoritesBadge(false);
+          syncSearchFavoriteButtons();
+          if (activeView === 'favorites') {
+            renderFavoritesList();
+          }
+        }
+      }
+
+      function switchMainView(view) {
+        if (view !== 'search' && view !== 'favorites') return;
+        haptic('light');
+        activeView = view;
+
+        const searchBtn = document.getElementById('tabBtnSearch');
+        const favBtn = document.getElementById('tabBtnFavorites');
+        const searchView = document.getElementById('searchView');
+        const favView = document.getElementById('favoritesView');
+
+        searchBtn.classList.toggle('active', view === 'search');
+        searchBtn.setAttribute('aria-selected', view === 'search' ? 'true' : 'false');
+        favBtn.classList.toggle('active', view === 'favorites');
+        favBtn.setAttribute('aria-selected', view === 'favorites' ? 'true' : 'false');
+
+        moveIndicator('mainNavTabs', 'mainNavIndicator');
+
+        if (view === 'search') {
+          favView.hidden = true;
+          searchView.hidden = false;
+          window.requestAnimationFrame(() => moveIndicator('lenChips', 'lenIndicator'));
+        } else {
+          searchView.hidden = true;
+          favView.hidden = false;
+          fetchFavorites(true);
+        }
+      }
+
+      async function startSearch() {
+        if (isSearching) return;
+        haptic('medium');
+        isSearching = true;
+
+        const status = document.getElementById('status');
+        const results = document.getElementById('results');
+        const resultsCount = document.getElementById('resultsCount');
+
+        setSearchButtonLoading(true);
+        status.innerText = 'Подбираем случайные ники...';
+        resultsCount.textContent = '';
+        renderSkeletons('results', 5);
+
+        try {
+          const res = await fetch('/api/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keyword: '', length: selectedLen, mode: 'letters', count: 8 }),
+          });
+          const data = await res.json();
+
+          results.innerHTML = '';
+          if (data.error) {
+            status.innerText = data.error;
+          } else {
+            const list = Array.isArray(data.usernames) ? data.usernames : [];
+            status.innerText = list.length
+              ? 'Найдены свободные ники'
+              : 'Ничего не нашлось, попробуйте еще раз';
+            resultsCount.textContent = list.length ? list.length + ' шт.' : '';
+
+            list.forEach((u, idx) => {
+              const div = document.createElement('div');
+              div.className = 'theme-well result-item';
+              div.style.animationDelay = idx * 0.055 + 's';
+
+              const span = document.createElement('span');
+              span.className = 'uname font-mono-handle';
+              span.textContent = '@' + u;
+
+              const actions = document.createElement('div');
+              actions.className = 'result-actions';
+
+              const favBtn = document.createElement('button');
+              favBtn.type = 'button';
+              favBtn.className = 'fav-btn';
+              favBtn.dataset.username = normalizeUsername(u);
+              updateFavoriteButtonVisual(favBtn, isFavorite(u));
+              favBtn.addEventListener('click', () => addToFavorites(u, favBtn));
+
+              const copyBtn = document.createElement('button');
+              copyBtn.type = 'button';
+              copyBtn.className = 'copy-btn';
+              copyBtn.innerHTML =
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Копировать</span>';
+              copyBtn.addEventListener('click', () => copyText(u, copyBtn));
+
+              actions.appendChild(favBtn);
+              actions.appendChild(copyBtn);
+              div.appendChild(span);
+              div.appendChild(actions);
+              results.appendChild(div);
+            });
+          }
+        } catch (e) {
+          results.innerHTML = '';
+          status.innerText = 'Ошибка соединения: ' + e.message;
+        } finally {
+          isSearching = false;
+          setSearchButtonLoading(false);
+        }
+      }
+
+      function copyText(text, btn) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText('@' + text).catch(() => {});
+        }
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+        btn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="color: var(--accent-color)"><path d="M20 6 9 17l-5-5"/></svg><span>Готово</span>';
+        btn.classList.add('copied');
+        window.setTimeout(() => {
+          btn.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Копировать</span>';
+          btn.classList.remove('copied');
+        }, 1500);
+      }
+
+      const STORAGE_KEY = 'username_finder_appearance_v1';
+
+      const THEME_PRESETS = [
+        {
+          id: 'obsidian',
+          name: 'Обсидиан',
+          subtitle: 'Тёмное стекло',
+          tokens: {
+            bg: 'linear-gradient(160deg, #050507 0%, #0b0c0f 55%, #070709 100%)',
+            bgBaseHex: '#060608',
+            orbA: 'rgba(255, 255, 255, 0.075)',
+            orbB: 'rgba(160, 165, 175, 0.065)',
+            cardHex: '#18191e',
+            wellHex: '#0b0c10',
+            textHex: '#f5f5f7',
+            mutedHex: '#92959e',
+            accentHex: '#d4d4d8',
+            borderHex: '#ffffff',
+            isLight: false,
+            defaultBlur: 30,
+            defaultOpacity: 0.62,
+          },
+        },
+        {
+          id: 'matte-graphite',
+          name: 'Матовый графит',
+          subtitle: 'Плотный матовый',
+          tokens: {
+            bg: 'linear-gradient(180deg, #0d0d10 0%, #121317 100%)',
+            bgBaseHex: '#0d0d10',
+            orbA: 'rgba(255, 255, 255, 0.02)',
+            orbB: 'rgba(255, 255, 255, 0.015)',
+            cardHex: '#191a1f',
+            wellHex: '#111216',
+            textHex: '#f4f4f5',
+            mutedHex: '#9ca3af',
+            accentHex: '#e4e4e7',
+            borderHex: '#3f3f46',
+            isLight: false,
+            defaultBlur: 0,
+            defaultOpacity: 0.96,
+          },
+        },
+        {
+          id: 'emerald-forest',
+          name: 'Изумруд',
+          subtitle: 'Хвойное стекло',
+          tokens: {
+            bg: 'linear-gradient(155deg, #040d0a 0%, #081c15 55%, #05110d 100%)',
+            bgBaseHex: '#05110d',
+            orbA: 'rgba(52, 211, 153, 0.16)',
+            orbB: 'rgba(16, 185, 129, 0.12)',
+            cardHex: '#0d221b',
+            wellHex: '#071510',
+            textHex: '#ecfdf5',
+            mutedHex: '#86b8a5',
+            accentHex: '#34d399',
+            borderHex: '#a7f3d0',
+            isLight: false,
+            defaultBlur: 28,
+            defaultOpacity: 0.66,
+          },
+        },
+        {
+          id: 'warm-sand',
+          name: 'Тёплый песок',
+          subtitle: 'Светлый матовый',
+          tokens: {
+            bg: 'linear-gradient(160deg, #f3efe8 0%, #eae3d7 60%, #f5f1ea 100%)',
+            bgBaseHex: '#f3efe8',
+            orbA: 'rgba(180, 120, 60, 0.08)',
+            orbB: 'rgba(217, 175, 125, 0.1)',
+            cardHex: '#fffdf9',
+            wellHex: '#f1ebe1',
+            textHex: '#1f1b16',
+            mutedHex: '#6e6559',
+            accentHex: '#b45309',
+            borderHex: '#786855',
+            isLight: true,
+            defaultBlur: 10,
+            defaultOpacity: 0.92,
+          },
+        },
+        {
+          id: 'amber-dusk',
+          name: 'Янтарный закат',
+          subtitle: 'Тёплое стекло',
+          tokens: {
+            bg: 'linear-gradient(155deg, #110906 0%, #23120b 55%, #120a07 100%)',
+            bgBaseHex: '#140a07',
+            orbA: 'rgba(245, 158, 11, 0.17)',
+            orbB: 'rgba(217, 119, 6, 0.12)',
+            cardHex: '#24140d',
+            wellHex: '#160b07',
+            textHex: '#fef3c7',
+            mutedHex: '#c49d78',
+            accentHex: '#f59e0b',
+            borderHex: '#fde68a',
+            isLight: false,
+            defaultBlur: 28,
+            defaultOpacity: 0.66,
+          },
+        },
+        {
+          id: 'velvet-plum',
+          name: 'Бархатная слива',
+          subtitle: 'Сатин и стекло',
+          tokens: {
+            bg: 'linear-gradient(155deg, #0f0914 0%, #1d1126 55%, #100a15 100%)',
+            bgBaseHex: '#100a15',
+            orbA: 'rgba(192, 132, 252, 0.16)',
+            orbB: 'rgba(232, 121, 249, 0.1)',
+            cardHex: '#21142b',
+            wellHex: '#140b1b',
+            textHex: '#faf5ff',
+            mutedHex: '#b098c2',
+            accentHex: '#c084fc',
+            borderHex: '#e9d5ff',
+            isLight: false,
+            defaultBlur: 26,
+            defaultOpacity: 0.68,
+          },
+        },
+      ];
+
+      const DEFAULT_APPEARANCE = {
+        themeId: 'obsidian',
+        opacity: 0.62,
+        cardBlur: 30,
+        bgImage: null,
+        bgBlur: 14,
+        bgDim: 0.45,
+        custom: {
+          bgHex: '#0a0a0c',
+          cardHex: '#18181b',
+          textHex: '#f4f4f5',
+          accentHex: '#e4e4e7',
+        },
+      };
+
+      const COLOR_CONTROLS = [
+        { key: 'bgHex', label: 'Цвет фона', swatches: ['#060608', '#111216', '#0c1512', '#17111d', '#1c120d', '#f3efe8'] },
+        { key: 'cardHex', label: 'Цвет карточек', swatches: ['#18191e', '#111114', '#16241e', '#24172b', '#261811', '#ffffff'] },
+        { key: 'textHex', label: 'Цвет текста', swatches: ['#f5f5f7', '#e4e4e7', '#ecfdf5', '#fef3c7', '#1c1917', '#09090b'], hasAuto: true },
+        { key: 'accentHex', label: 'Акцентный цвет', swatches: ['#d4d4d8', '#34d399', '#f59e0b', '#c084fc', '#fb7185', '#b45309'] },
+      ];
+
+      function hexToRgb(hex) {
+        const clean = String(hex || '').replace('#', '').trim();
+        if (clean.length === 3) {
+          return {
+            r: parseInt(clean[0] + clean[0], 16) || 24,
+            g: parseInt(clean[1] + clean[1], 16) || 24,
+            b: parseInt(clean[2] + clean[2], 16) || 27,
+          };
+        }
+        if (clean.length === 6) {
+          return {
+            r: parseInt(clean.slice(0, 2), 16) || 0,
+            g: parseInt(clean.slice(2, 4), 16) || 0,
+            b: parseInt(clean.slice(4, 6), 16) || 0,
+          };
+        }
+        return { r: 24, g: 24, b: 27 };
+      }
+
+      function getLuminance(hex) {
+        const { r, g, b } = hexToRgb(hex);
+        const ch = (v) => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+      }
+
+      function mixHex(hexA, hexB, weightB) {
+        const a = hexToRgb(hexA);
+        const b = hexToRgb(hexB);
+        const w = Math.max(0, Math.min(1, weightB));
+        const r = Math.round(a.r * (1 - w) + b.r * w);
+        const g = Math.round(a.g * (1 - w) + b.g * w);
+        const bl = Math.round(a.b * (1 - w) + b.b * w);
+        return '#' + [r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('');
+      }
+
+      function resolveThemeTokens(s) {
+        if (s.themeId === 'custom') {
+          const { bgHex, cardHex, textHex, accentHex } = s.custom;
+          const isLight = getLuminance(cardHex) > 0.42;
+          const wellHex = isLight ? mixHex(cardHex, '#000000', 0.06) : mixHex(cardHex, '#000000', 0.35);
+          const mutedHex = isLight ? mixHex(textHex, '#ffffff', 0.42) : mixHex(textHex, '#000000', 0.38);
+          const acc = hexToRgb(accentHex);
+          return {
+            bg: 'linear-gradient(155deg, ' + bgHex + ' 0%, ' + mixHex(bgHex, accentHex, 0.08) + ' 100%)',
+            bgBaseHex: bgHex,
+            orbA: 'rgba(' + acc.r + ',' + acc.g + ',' + acc.b + ',0.14)',
+            orbB: 'rgba(' + acc.r + ',' + acc.g + ',' + acc.b + ',0.08)',
+            cardHex,
+            wellHex,
+            textHex,
+            mutedHex,
+            accentHex,
+            borderHex: isLight ? '#52525b' : '#ffffff',
+            isLight,
+          };
+        }
+        const preset = THEME_PRESETS.find((t) => t.id === s.themeId) || THEME_PRESETS[0];
+        return preset.tokens;
+      }
+
+      function loadSettings() {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          if (!raw) return JSON.parse(JSON.stringify(DEFAULT_APPEARANCE));
+          const parsed = JSON.parse(raw);
+          return {
+            ...DEFAULT_APPEARANCE,
+            ...parsed,
+            custom: { ...DEFAULT_APPEARANCE.custom, ...(parsed.custom || {}) },
+          };
+        } catch {
+          return JSON.parse(JSON.stringify(DEFAULT_APPEARANCE));
+        }
+      }
+
+      function saveSettings(s) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+        } catch {}
+      }
+
+      let appearance = loadSettings();
+
+      function applyAppearance() {
+        const tokens = resolveThemeTokens(appearance);
+        const root = document.documentElement;
+        const cardRgb = hexToRgb(tokens.cardHex);
+        const wellRgb = hexToRgb(tokens.wellHex);
+        const accRgb = hexToRgb(tokens.accentHex);
+        const borderRgb = hexToRgb(tokens.borderHex);
+
+        const cardAlpha = Math.max(0.15, Math.min(1, appearance.opacity));
+        const wellAlpha = Math.max(0.12, Math.min(0.95, cardAlpha * 0.85));
+        const borderAlpha = tokens.isLight ? 0.14 : 0.12;
+        const wellBorderAlpha = tokens.isLight ? 0.1 : 0.08;
+        const specAlpha = tokens.isLight ? 0.5 : 0.16;
+
+        root.style.setProperty('--bg-base', tokens.bgBaseHex);
+        root.style.setProperty('--bg-gradient', tokens.bg);
+        root.style.setProperty('--orb-a', tokens.orbA);
+        root.style.setProperty('--orb-b', tokens.orbB);
+        root.style.setProperty('--text-main', tokens.textHex);
+        root.style.setProperty('--text-muted', tokens.mutedHex);
+        root.style.setProperty('--accent-color', tokens.accentHex);
+        root.style.setProperty('--card-bg', 'rgba(' + cardRgb.r + ',' + cardRgb.g + ',' + cardRgb.b + ',' + cardAlpha + ')');
+        root.style.setProperty('--well-bg', 'rgba(' + wellRgb.r + ',' + wellRgb.g + ',' + wellRgb.b + ',' + wellAlpha + ')');
+        root.style.setProperty(
+          '--pill-bg',
+          'rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',' + (tokens.isLight ? 0.16 : 0.18) + ')'
+        );
+        root.style.setProperty(
+          '--pill-border',
+          'rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',' + (tokens.isLight ? 0.32 : 0.34) + ')'
+        );
+        root.style.setProperty(
+          '--cta-bg',
+          tokens.isLight
+            ? 'linear-gradient(135deg, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.18) 0%, rgba(' + cardRgb.r + ',' + cardRgb.g + ',' + cardRgb.b + ',' + Math.max(0.7, cardAlpha) + ') 100%)'
+            : 'linear-gradient(135deg, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.16) 0%, rgba(' + cardRgb.r + ',' + cardRgb.g + ',' + cardRgb.b + ',' + Math.max(0.45, cardAlpha) + ') 55%, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.12) 100%)'
+        );
+        root.style.setProperty(
+          '--cta-hover-bg',
+          tokens.isLight
+            ? 'linear-gradient(135deg, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.26) 0%, rgba(' + cardRgb.r + ',' + cardRgb.g + ',' + cardRgb.b + ',' + Math.max(0.8, cardAlpha) + ') 100%)'
+            : 'linear-gradient(135deg, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.22) 0%, rgba(' + cardRgb.r + ',' + cardRgb.g + ',' + cardRgb.b + ',' + Math.max(0.55, cardAlpha) + ') 55%, rgba(' + accRgb.r + ',' + accRgb.g + ',' + accRgb.b + ',0.18) 100%)'
+        );
+        root.style.setProperty('--border-color', 'rgba(' + borderRgb.r + ',' + borderRgb.g + ',' + borderRgb.b + ',' + borderAlpha + ')');
+        root.style.setProperty('--well-border', 'rgba(' + borderRgb.r + ',' + borderRgb.g + ',' + borderRgb.b + ',' + wellBorderAlpha + ')');
+        root.style.setProperty('--specular-color', 'rgba(255,255,255,' + specAlpha + ')');
+        root.style.setProperty('--surface-blur', appearance.cardBlur + 'px');
+        root.style.setProperty(
+          '--card-shadow',
+          tokens.isLight ? '0 14px 36px rgba(45,35,20,0.08)' : '0 20px 44px rgba(0,0,0,0.42)'
+        );
+        root.style.setProperty('--bg-photo-blur', appearance.bgBlur + 'px');
+        root.style.setProperty('--bg-photo-dim', String(appearance.bgDim));
+
+        const bgPhotoLayer = document.getElementById('bgPhotoLayer');
+        const bgPhotoImg = document.getElementById('bgPhotoImg');
+        const bgOrbs = document.getElementById('bgOrbs');
+        if (appearance.bgImage) {
+          if (bgPhotoImg.getAttribute('src') !== appearance.bgImage) {
+            bgPhotoImg.setAttribute('src', appearance.bgImage);
+          }
+          bgPhotoLayer.classList.add('visible');
+          bgOrbs.classList.add('hidden');
+        } else {
+          bgPhotoLayer.classList.remove('visible');
+          bgOrbs.classList.remove('hidden');
+        }
+
+        if (tg) {
+          if (tg.setHeaderColor) tg.setHeaderColor(tokens.bgBaseHex);
+          if (tg.setBackgroundColor) tg.setBackgroundColor(tokens.bgBaseHex);
+        }
+
+        syncSettingsControls();
+        saveSettings(appearance);
+      }
+
+      function renderPresetsGrid() {
+        const grid = document.getElementById('presetsGrid');
+        grid.innerHTML = '';
+        THEME_PRESETS.forEach((preset) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'preset-card' + (appearance.themeId === preset.id ? ' selected' : '');
+          btn.dataset.presetId = preset.id;
+
+          const borderMini = preset.tokens.isLight ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.12)';
+          btn.innerHTML =
+            '<div class="preset-thumb" style="background:' +
+            preset.tokens.bg +
+            '">' +
+            '<div class="preset-mini-card" style="background:' +
+            preset.tokens.cardHex +
+            ';border-color:' +
+            borderMini +
+            '">' +
+            '<div class="preset-mini-line" style="background:' +
+            preset.tokens.textHex +
+            '"></div>' +
+            '<div class="preset-mini-bar" style="background:' +
+            preset.tokens.accentHex +
+            '"></div>' +
+            '</div>' +
+            '<div class="preset-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>' +
+            '</div>' +
+            '<span class="preset-name">' +
+            preset.name +
+            '</span>' +
+            '<span class="preset-sub">' +
+            preset.subtitle +
+            '</span>';
+
+          btn.addEventListener('click', () => {
+            haptic('light');
+            appearance.themeId = preset.id;
+            appearance.opacity = preset.tokens.defaultOpacity;
+            appearance.cardBlur = preset.tokens.defaultBlur;
+            applyAppearance();
+          });
+
+          grid.appendChild(btn);
+        });
+      }
+
+      function syncPresetsSelection() {
+        document.querySelectorAll('#presetsGrid .preset-card').forEach((btn) => {
+          btn.classList.toggle('selected', btn.dataset.presetId === appearance.themeId);
+        });
+      }
+
+      function renderCustomColorCards() {
+        const wrap = document.getElementById('customColorCards');
+        wrap.innerHTML = '';
+        COLOR_CONTROLS.forEach((ctrl) => {
+          const card = document.createElement('div');
+          card.className = 'color-card';
+          card.dataset.colorKey = ctrl.key;
+
+          const currentHex = appearance.custom[ctrl.key];
+          const top = document.createElement('div');
+          top.className = 'color-card-top';
+
+          const label = document.createElement('span');
+          label.className = 'slider-label';
+          label.textContent = ctrl.label;
+          top.appendChild(label);
+
+          const right = document.createElement('div');
+          right.style.display = 'flex';
+          right.style.alignItems = 'center';
+          right.style.gap = '8px';
+
+          if (ctrl.hasAuto) {
+            const autoBtn = document.createElement('button');
+            autoBtn.type = 'button';
+            autoBtn.className = 'auto-contrast-btn';
+            autoBtn.textContent = 'Автоконтраст';
+            autoBtn.addEventListener('click', () => {
+              haptic('light');
+              const lum = getLuminance(appearance.custom.cardHex);
+              appearance.themeId = 'custom';
+              appearance.custom.textHex = lum > 0.42 ? '#18181b' : '#f5f5f7';
+              applyAppearance();
+            });
+            right.appendChild(autoBtn);
+          }
+
+          const hexText = document.createElement('span');
+          hexText.className = 'slider-val font-mono-handle color-hex-val';
+          hexText.style.textTransform = 'uppercase';
+          hexText.textContent = currentHex;
+          right.appendChild(hexText);
+
+          top.appendChild(right);
+          card.appendChild(top);
+
+          const row = document.createElement('div');
+          row.className = 'color-row';
+
+          const pickerBox = document.createElement('label');
+          pickerBox.className = 'color-picker-box';
+          const pickerFill = document.createElement('span');
+          pickerFill.className = 'color-picker-fill';
+          pickerFill.style.backgroundColor = currentHex;
+          const pickerInput = document.createElement('input');
+          pickerInput.type = 'color';
+          pickerInput.className = 'color-picker-input';
+          pickerInput.value = currentHex;
+          pickerInput.setAttribute('aria-label', ctrl.label);
+          pickerInput.addEventListener('input', (e) => {
+            appearance.themeId = 'custom';
+            appearance.custom[ctrl.key] = e.target.value;
+            applyAppearance();
+          });
+          pickerBox.appendChild(pickerFill);
+          pickerBox.appendChild(pickerInput);
+          row.appendChild(pickerBox);
+
+          const swatches = document.createElement('div');
+          swatches.className = 'swatch-list';
+          ctrl.swatches.forEach((hex) => {
+            const sw = document.createElement('button');
+            sw.type = 'button';
+            sw.dataset.hex = hex;
+            sw.className =
+              'swatch-btn' + (currentHex.toLowerCase() === hex.toLowerCase() ? ' active' : '');
+            sw.style.backgroundColor = hex;
+            sw.setAttribute('aria-label', 'Выбрать цвет ' + hex);
+            sw.addEventListener('click', () => {
+              haptic('light');
+              appearance.themeId = 'custom';
+              appearance.custom[ctrl.key] = hex;
+              applyAppearance();
+            });
+            swatches.appendChild(sw);
+          });
+          row.appendChild(swatches);
+          card.appendChild(row);
+          wrap.appendChild(card);
+        });
+      }
+
+      function syncCustomColorCards() {
+        document.querySelectorAll('#customColorCards .color-card').forEach((card) => {
+          const key = card.dataset.colorKey;
+          const hex = appearance.custom[key];
+          if (!hex) return;
+          const hexEl = card.querySelector('.color-hex-val');
+          const fillEl = card.querySelector('.color-picker-fill');
+          const inputEl = card.querySelector('.color-picker-input');
+          if (hexEl) hexEl.textContent = hex;
+          if (fillEl) fillEl.style.backgroundColor = hex;
+          if (inputEl && inputEl.value.toLowerCase() !== hex.toLowerCase()) inputEl.value = hex;
+          card.querySelectorAll('.swatch-btn').forEach((sw) => {
+            sw.classList.toggle('active', sw.dataset.hex.toLowerCase() === hex.toLowerCase());
+          });
+        });
+      }
+
+      let lastRenderedUploadKey = null;
+
+      function renderUploadBox(isProcessing) {
+        const box = document.getElementById('uploadBox');
+        const fileInput = document.getElementById('bgFileInput');
+        const stateKey = (isProcessing ? 'proc:' : 'idle:') + (appearance.bgImage || '');
+
+        if (stateKey === lastRenderedUploadKey) {
+          const thumbImg = document.getElementById('thumbPreviewImg');
+          const thumbScrim = document.getElementById('thumbPreviewScrim');
+          if (thumbImg) thumbImg.style.filter = 'blur(' + Math.round(appearance.bgBlur * 0.5) + 'px)';
+          if (thumbScrim) thumbScrim.style.background = 'rgba(0,0,0,' + appearance.bgDim + ')';
+          return;
+        }
+        lastRenderedUploadKey = stateKey;
+
+        if (appearance.bgImage) {
+          box.innerHTML =
+            '<div class="photo-preview-wrap">' +
+            '<img class="photo-preview-img" id="thumbPreviewImg" alt="Выбранный фон" />' +
+            '<div class="photo-preview-scrim" id="thumbPreviewScrim"></div>' +
+            '<div class="photo-preview-actions">' +
+            '<button type="button" class="photo-action-btn" id="replacePhotoBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/><line x1="16" x2="22" y1="5" y2="5"/><line x1="19" x2="19" y1="2" y2="8"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg><span>Заменить фото</span></button>' +
+            '<button type="button" class="photo-action-btn danger" id="removePhotoBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg><span>Убрать</span></button>' +
+            '</div>' +
+            '</div>';
+
+          const thumbImg = document.getElementById('thumbPreviewImg');
+          const thumbScrim = document.getElementById('thumbPreviewScrim');
+          thumbImg.src = appearance.bgImage;
+          thumbImg.style.filter = 'blur(' + Math.round(appearance.bgBlur * 0.5) + 'px)';
+          thumbScrim.style.background = 'rgba(0,0,0,' + appearance.bgDim + ')';
+
+          document.getElementById('replacePhotoBtn').addEventListener('click', () => fileInput.click());
+          document.getElementById('removePhotoBtn').addEventListener('click', () => {
+            haptic('light');
+            appearance.bgImage = null;
+            document.getElementById('uploadError').style.display = 'none';
+            applyAppearance();
+          });
+        } else {
+          box.innerHTML =
+            '<button type="button" class="upload-trigger" id="choosePhotoBtn">' +
+            '<div class="upload-icon-wrap"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/><line x1="16" x2="22" y1="5" y2="5"/><line x1="19" x2="19" y1="2" y2="8"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></div>' +
+            '<span class="preset-name">' +
+            (isProcessing ? 'Обрабатываем фото...' : 'Выбрать фото из галереи или файлов') +
+            '</span>' +
+            '<span class="preset-sub" style="margin-top:4px">Поддерживаются iOS, Android и ПК</span>' +
+            '</button>';
+          document.getElementById('choosePhotoBtn').addEventListener('click', () => {
+            if (!isProcessing) fileInput.click();
+          });
+        }
+      }
+
+      function syncSettingsControls() {
+        const opPct = Math.round(appearance.opacity * 100);
+        const dimPct = Math.round(appearance.bgDim * 100);
+
+        [
+          ['opacityValPresets', opPct + '%'],
+          ['opacityValCustom', opPct + '%'],
+          ['opacityValBg', opPct + '%'],
+          ['cardBlurValPresets', appearance.cardBlur + ' px'],
+          ['cardBlurValCustom', appearance.cardBlur + ' px'],
+          ['cardBlurValBg', appearance.cardBlur + ' px'],
+          ['bgBlurVal', appearance.bgBlur + ' px'],
+          ['bgDimVal', dimPct + '%'],
+        ].forEach(([id, txt]) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = txt;
+        });
+
+        [
+          ['opacityRangePresets', opPct],
+          ['opacityRangeCustom', opPct],
+          ['opacityRangeBg', opPct],
+          ['cardBlurRangePresets', appearance.cardBlur],
+          ['cardBlurRangeCustom', appearance.cardBlur],
+          ['cardBlurRangeBg', appearance.cardBlur],
+          ['bgBlurRange', appearance.bgBlur],
+          ['bgDimRange', dimPct],
+        ].forEach(([id, val]) => {
+          const el = document.getElementById(id);
+          if (el && Number(el.value) !== val) el.value = String(val);
+        });
+
+        const isCustom = appearance.themeId === 'custom';
+        const customBtn = document.getElementById('activateCustomBtn');
+        const customStatus = document.getElementById('customStatusText');
+        if (customBtn) {
+          customBtn.textContent = isCustom ? 'Активна' : 'Включить';
+          customBtn.classList.toggle('active', isCustom);
+        }
+        if (customStatus) {
+          customStatus.textContent = isCustom
+            ? 'Активна пользовательская палитра'
+            : 'Выберите любой цвет для активации';
+        }
+
+        if (!document.getElementById('presetsGrid').children.length) {
+          renderPresetsGrid();
+        } else {
+          syncPresetsSelection();
+        }
+
+        if (!document.getElementById('customColorCards').children.length) {
+          renderCustomColorCards();
+        } else {
+          syncCustomColorCards();
+        }
+
+        renderUploadBox(false);
+      }
+
+      async function processBackgroundImage(file) {
+        const objectUrl = URL.createObjectURL(file);
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Не удалось загрузить изображение'));
+            el.src = objectUrl;
+          });
+          const maxSide = 1600;
+          const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+          const width = Math.max(1, Math.round((img.naturalWidth || 800) * scale));
+          const height = Math.max(1, Math.round((img.naturalHeight || 800) * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas не поддерживается');
+          ctx.drawImage(img, 0, 0, width, height);
+          return canvas.toDataURL('image/jpeg', 0.84);
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      }
+
+      document.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('tabBtnSearch').addEventListener('click', () => switchMainView('search'));
+        document.getElementById('tabBtnFavorites').addEventListener('click', () => switchMainView('favorites'));
+
+        const overlay = document.getElementById('settingsOverlay');
+        const openBtn = document.getElementById('openSettingsBtn');
+        const closeBtn = document.getElementById('closeSettingsBtn');
+        const backdrop = document.getElementById('sheetBackdrop');
+        const resetBtn = document.getElementById('resetSettingsBtn');
+
+        function openSettings() {
+          haptic('light');
+          overlay.classList.add('open');
+          window.requestAnimationFrame(() => moveIndicator('sheetTabs', 'sheetTabIndicator'));
+        }
+
+        function closeSettings() {
+          overlay.classList.remove('open');
+        }
+
+        openBtn.addEventListener('click', openSettings);
+        closeBtn.addEventListener('click', closeSettings);
+        backdrop.addEventListener('click', closeSettings);
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && overlay.classList.contains('open')) closeSettings();
+        });
+
+        resetBtn.addEventListener('click', () => {
+          haptic('medium');
+          appearance = JSON.parse(JSON.stringify(DEFAULT_APPEARANCE));
+          document.getElementById('uploadError').style.display = 'none';
+          applyAppearance();
+        });
+
+        document.getElementById('activateCustomBtn').addEventListener('click', () => {
+          haptic('light');
+          appearance.themeId = 'custom';
+          applyAppearance();
+        });
+
+        document.querySelectorAll('#sheetTabs .sheet-tab').forEach((tab) => {
+          tab.addEventListener('click', () => {
+            haptic('light');
+            const target = tab.dataset.tab;
+            document.querySelectorAll('#sheetTabs .sheet-tab').forEach((t) => t.classList.remove('active'));
+            tab.classList.add('active');
+            document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
+            document.getElementById('tab-' + target).classList.add('active');
+            moveIndicator('sheetTabs', 'sheetTabIndicator');
+          });
+        });
+
+        ['opacityRangePresets', 'opacityRangeCustom', 'opacityRangeBg'].forEach((id) => {
+          document.getElementById(id).addEventListener('input', (e) => {
+            appearance.opacity = Number(e.target.value) / 100;
+            applyAppearance();
+          });
+        });
+
+        ['cardBlurRangePresets', 'cardBlurRangeCustom', 'cardBlurRangeBg'].forEach((id) => {
+          document.getElementById(id).addEventListener('input', (e) => {
+            appearance.cardBlur = Number(e.target.value);
+            applyAppearance();
+          });
+        });
+
+        document.getElementById('bgBlurRange').addEventListener('input', (e) => {
+          appearance.bgBlur = Number(e.target.value);
+          applyAppearance();
+        });
+
+        document.getElementById('bgDimRange').addEventListener('input', (e) => {
+          appearance.bgDim = Number(e.target.value) / 100;
+          applyAppearance();
+        });
+
+        const fileInput = document.getElementById('bgFileInput');
+        fileInput.addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (!file) return;
+          const errEl = document.getElementById('uploadError');
+          errEl.style.display = 'none';
+          renderUploadBox(true);
+          try {
+            const dataUrl = await processBackgroundImage(file);
+            haptic('medium');
+            appearance.bgImage = dataUrl;
+            applyAppearance();
+          } catch (err) {
+            errEl.textContent = err instanceof Error ? err.message : 'Не удалось обработать фото';
+            errEl.style.display = 'block';
+            renderUploadBox(false);
+          }
+        });
+
+        applyAppearance();
+        updatePreviewHandle();
+        updateFavoritesBadge(false);
+        fetchFavorites(false);
+
+        window.requestAnimationFrame(() => {
+          moveIndicator('mainNavTabs', 'mainNavIndicator');
+          moveIndicator('lenChips', 'lenIndicator');
+        });
+        window.addEventListener('resize', () => {
+          moveIndicator('mainNavTabs', 'mainNavIndicator');
+          moveIndicator('lenChips', 'lenIndicator');
+          moveIndicator('sheetTabs', 'sheetTabIndicator');
+        });
+      });
+    </script>
+  </body>
+</html>
